@@ -44,7 +44,8 @@ def _stat_values(psd: dict, k) -> dict:
 
 def journey(psd: dict, k, lang: str = 'es') -> list[dict]:
     """The game's journey page (medals): each category with the stat behind each medal, the level reached
-    in the game's own table of levels and what the next level needs. Read only."""
+    in the game's own table of levels and what the next level needs, with the game's own texts and icons.
+    Read only."""
     j = (gamedata.load() or {}).get('journey') or {}
     vals = _stat_values(psd, k)
     out = []
@@ -59,12 +60,20 @@ def journey(psd: dict, k, lang: str = 'es') -> list[dict]:
             nxt = lv[idx + 1][0] if idx + 1 < len(lv) else None
             rows.append({'stat': m['stat'], 'title': gamedata.text(m.get('title'), lang) or m['stat'],
                          'value': v, 'float': bool(m.get('float')), 'level': idx, 'max': len(lv) - 1,
-                         'level_name': gamedata.text(lv[idx][1], lang), 'from': lv[idx][0], 'next': nxt})
+                         'level_name': gamedata.text(lv[idx][1], lang), 'from': lv[idx][0], 'next': nxt,
+                         'items': gamedata.text(m.get('progress'), lang) if m.get('progress') else '',
+                         'guide': gamedata.text(m.get('pinned'), lang) if m.get('pinned') else '',
+                         'icon': m.get('icon') or ''})
         if rows:
             first = rows[0]['stat']
             out.append({'name': gamedata.text(c.get('name'), lang) or c.get('name'), 'medals': rows,
-                        'faction': first if first in REPUTATION else None})
+                        'type': c.get('type') or '', 'icon': c.get('icon') or '',
+                        'desc': gamedata.text(c.get('desc'), lang) if c.get('desc') else '',
+                        'faction': first if (c.get('type') in ('Race', 'Guild') or first in REPUTATION) else None})
     return out
+
+
+UI_TEXTS = ('UI_MAX_RANK', 'UI_TOTAL_COUNTER', 'UI_JOURNEY_NEXT_RANK_ALT')
 
 
 # body base of the player character (CharacterCustomisationData[0]); seen in saves: ASTRONAUT_BASE, BUILDERS_BASE
@@ -118,10 +127,13 @@ def describe(files: list[SaveFile], lang: str = 'es') -> dict:
               'class': ((st.get(k.s('Class')) or {}).get(k.s('InventoryClass')))}
 
     jr = journey(psd, k, lang)
-    by_faction = {c['faction']: c['medals'] for c in jr if c.get('faction')}
-    # each faction: its standing and, from the journey page, the level of that standing and the other medals
-    rep = [{'id': r, 'value': stats[r], 'medals': by_faction.get(r, [])} for r in REPUTATION if r in stats]
+    # each faction of the journey page (races, guilds, the Arena League, the Outlaws, the Autophage): its standing
+    # (or first medal), the title it gives and the other medals; a faction the save has no stat for counts as 0
+    rep = [{'id': c['faction'], 'value': stats.get(c['faction'], c['medals'][0]['value']), 'name': c['name'],
+            'icon': c['icon'], 'title': c['medals'][0]['level_name'], 'standing': c['faction'].endswith(('_STANDING', '_STAND')),
+            'medals': c['medals']} for c in jr if c.get('faction')]
     return {'race': race(psd, k), 'units': _u32(psd.get(k.s('Units'))), 'nanites': psd.get(k.s('Nanites')),
             'quicksilver': psd.get(k.s('Specials')), 'reputation': rep,
             'primary_ship': primary, 'corvettes': corvettes, 'vehicle': veh, 'multitool': mt,
-            'journey': [c for c in jr if not c.get('faction')]}
+            'journey': [c for c in jr if not c.get('faction')],
+            'ui': {x: gamedata.text(x, lang) for x in UI_TEXTS}}

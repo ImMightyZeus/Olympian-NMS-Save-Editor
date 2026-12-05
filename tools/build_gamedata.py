@@ -43,6 +43,7 @@ TABLES = {
     'projectiles': 'metadata/projectiles/projectiletable.mbin',                  # ship screen: weapon range, laser
     'journey': 'metadata/reality/journey.mbin',                                  # summary: medals and milestones
     'leveled': 'metadata/gamestate/stats/leveledstatstable.mbin',                # summary: levels of each stat
+    'frigatetraits': 'metadata/reality/tables/frigatetraittable.mbin',           # freighter: frigate traits
 }
 PROC_QUALITY = ['Normal', 'Rare', 'Epic', 'Legendary', 'Illegal', 'Sentinel', 'Robot', 'SeaTrash']
 WEIGHTING = ['NoWeighting', 'MaxIsUncommon', 'MaxIsRare', 'MaxIsSuperRare', 'MinIsUncommon', 'MinIsRare',
@@ -212,7 +213,44 @@ def settlement(perks_xml: Path, globals_xml: Path) -> dict:
             'build_times': {c.get('name'): int(c.get('value')) for c in g['SettlementBuildingTimes']
                             if int(c.get('value') or 0) > 0},
             'build_time_default': int(g['BuildingUpgradeTimeInSeconds'].get('value')),
+            'contrib': building_contributions(g['SettlementBuildingContributions']),
+            'costs': building_costs(g['SettlementBuildingCosts']),
             'texts': SETTLE_TEXTS, 'vehicles': VEHICLE_TEXTS}
+
+
+def building_contributions(node) -> dict:
+    """What each settlement building adds to the stats once built ('Base') and with each class upgrade
+    ('Upgrade1' C->B, 'Upgrade2' B->A, 'Upgrade3' A->S): {type: {stage: {stat: [min, max]}}}."""
+    out = {}
+    for b in node:
+        stages = {}
+        for stage in b:
+            vals = {}
+            for r in stage:
+                st = nested(r, 'Type', 'SettlementStatType')
+                if st:
+                    vals[st] = [int(val(r, 'MinValue')), int(val(r, 'MaxValue'))]
+            if vals:
+                stages[stage.get('name')] = vals
+        if stages:
+            out[b.get('name')] = stages
+    return out
+
+
+def building_costs(node) -> dict:
+    """What each construction stage and class upgrade asks for: {type: {stage: [id, amount]}} (stages that cost
+    a substance or product; 'Start'/'Other' cost nothing to carry)."""
+    out = {}
+    for b in node:
+        sc = props(b).get('StageCosts')
+        stages = {}
+        for st in (sc if sc is not None else []):
+            ids = [x.get('value') for kind in ('Substances', 'Products') for x in (props(st).get(kind) or []) if x.get('value')]
+            if ids:
+                stages[st.get('name')] = [ids[0], int(val(st, 'AmountMin'))]
+        if stages:
+            out[b.get('name')] = stages
+    return out
 
 
 def num(v):
@@ -262,11 +300,19 @@ CONTROL_BY_CLASS = {          # GcSpaceshipClasses -> control set the ship scree
     'Robot': 'ControlHover', 'SwarmDrone': 'ControlHover'}
 
 
+def _tex(el, name) -> str:
+    """Basename of a texture property, lower case, no extension: 'rank.distancewalked'."""
+    f = nested(el, name, 'Filename') if el is not None else None
+    return (f or '').rsplit('/', 1)[-1].rsplit('.', 1)[0].lower()
+
+
 def journey(journey_xml: Path, leveled_xml: Path) -> dict:
     """The game's journey page: categories, the stat behind each medal and that stat's levels.
-    {'categories': [{'name': key, 'medals': [{'stat': id, 'title': key, 'float': bool,
+    {'categories': [{'name': key, 'type': Journey|Race|Guild, 'faction': MissionFaction, 'icon': 'factions.gek.on',
+                     'desc': key, 'medals': [{'stat': id, 'title': key, 'float': bool, 'progress': key,
+                                              'pinned': key, 'icon': 'rank.distancewalked',
                                               'levels': [[threshold, level name key], ...]}]}]}"""
-    levels = {}
+    levels, icons = {}, {}
     for e in table_entries(leveled_xml):
         sid = val(e, 'StatId')
         lv = props(e).get('StatLevels')
@@ -278,6 +324,7 @@ def journey(journey_xml: Path, leveled_xml: Path) -> dict:
             iv, fv = num(val(v, 'IntValue')) if v is not None else 0, num(val(v, 'FloatValue')) if v is not None else 0
             rows.append([fv if fv else iv, val(x, 'LevelName') or ''])
         levels[sid] = rows
+        icons[sid] = _tex(e, 'Icon')
     cats = []
     for c in table_entries(journey_xml):
         medals = []
@@ -286,15 +333,82 @@ def journey(journey_xml: Path, leveled_xml: Path) -> dict:
             if not sid or val(m, 'OverallJourneyDummy') == 'true' or sid not in levels:
                 continue
             medals.append({'stat': sid, 'title': val(m, 'MedalTitle') or '',
-                           'float': nested(m, 'StatType', 'StatType') == 'Float', 'levels': levels[sid]})
+                           'float': nested(m, 'StatType', 'StatType') == 'Float', 'levels': levels[sid],
+                           'progress': val(m, 'MedalProgressText') or '', 'pinned': val(m, 'PinnedDescription') or '',
+                           'icon': icons.get(sid) or _tex(m, 'IconGold')})
         if medals:
-            cats.append({'name': val(c, 'NameIDLower') or val(c, 'NameIDUpper') or '', 'medals': medals})
+            cats.append({'name': val(c, 'NameIDLower') or val(c, 'NameIDUpper') or '',
+                         'type': nested(c, 'Type', 'CategoryType') or '', 'faction': nested(c, 'Faction', 'MissionFaction') or '',
+                         'desc': val(c, 'DescriptionID') or '', 'icon': _tex(c, 'IconOn'), 'medals': medals})
     return {'categories': cats}
 
 
+JOURNEY_UI = ['UI_MAX_RANK', 'UI_TOTAL_COUNTER', 'UI_JOURNEY_NEXT_RANK_ALT', 'UI_JOURNEY_NEXT_MILESTONE']
+
+
 def journey_keys(j: dict) -> set:
-    return {k for c in j['categories'] for k in [c['name']] + [m['title'] for m in c['medals']] +
-            [n for m in c['medals'] for _v, n in m['levels']] if k}
+    return {k for c in j['categories'] for k in [c['name'], c.get('desc')] +
+            [m[f] for m in c['medals'] for f in ('title', 'progress', 'pinned') if m.get(f)] +
+            [n for m in c['medals'] for _v, n in m['levels']] if k} | set(JOURNEY_UI)
+
+
+# squadron pilot sheet (the game builds it from TraitsSeed and the pilot rank)
+SQUADRON_TEXTS = ([f'UI_SQUADRON_FACT_PILOT{i}' for i in range(1, 11)] + [f'UI_SQUADRON_FACT_GOOD{i}' for i in range(1, 16)]
+                  + [f'UI_SQUADRON_FACT_ROGUE{i}' for i in range(1, 21)] + [f'UI_SQUADRON_FACT_GRADE{i}' for i in range(1, 11)]
+                  + [f'UI_SQUADRON_SHIP_FACT{i}' for i in range(1, 26)] + ['UI_SQUADRON_KILLS_LABEL'])
+
+
+def procproducts(xml_path: Path) -> dict:
+    """Procedural products (PROC_LOOT#seed...): how the game builds the name, description, age and value.
+    {id: {'cat', 'base': key, 'legacy': n, 'words': [[word, uncommon, rare, replace key]],
+          'rar': [[weight, value min, value max, age min, age max, description key]] (common, uncommon, rare)}}"""
+    out = {}
+    for e in ET.parse(xml_path).getroot().iter('Property'):
+        if e.get('value') != 'GcProceduralProductData':
+            continue
+        pid = nested(e, 'Product', 'ID')
+        if not pid:
+            continue
+        p = props(e)
+
+        def word(w, name):
+            x = props(w).get(name) if w is not None else None
+            return val(x, 'Word') or '' if x is not None else ''
+        words = []
+        wl = p.get('NameGeneratorWordList')
+        for w in (wl if wl is not None else []):
+            words.append([word(w, 'Word'), word(w, 'UncommonWord'), word(w, 'RareWord'), val(w, 'ReplaceKey') or ''])
+        rar = []
+        rd = p.get('ProceduralData')
+        for r in ('Common', 'Uncommon', 'Rare'):
+            x = props(rd).get(r) if rd is not None else None
+            if x is None:
+                continue
+            d = props(x).get('Description')
+            rar.append([int(num(val(x, 'DropWeight')) or 0), int(num(val(x, 'BaseValueMin')) or 0),
+                        int(num(val(x, 'BaseValueMax')) or 0), int(num(val(x, 'AgeMin')) or 0),
+                        int(num(val(x, 'AgeMax')) or 0), (val(d, 'Word') or '') if d is not None else ''])
+        nb = p.get('NameGeneratorBase')
+        out[pid] = {'cat': e.get('name'), 'base': (val(nb, 'Word') or '') if nb is not None else '',
+                    'legacy': int(num(val(e, 'NameGeneratorLegacyRolls')) or 0), 'words': words, 'rar': rar}
+    return out
+
+
+def proc_prefixes(pp: dict) -> set:
+    """Text keys the generator numbers (KEY_1, KEY_2...): every word, base and description key."""
+    return {k for v in pp.values() for k in [v['base']] + [w for ws in v['words'] for w in ws[:3]] + [r[5] for r in v['rar']] if k} \
+        | {'PLANT_ROOTS', 'PLANT_FOOD', 'PLANT_NOTES'}
+
+
+def fleet(traits_xml: Path) -> dict:
+    """Frigate traits: id -> text key of its name, the stat it changes and how strong (Primary, SecondaryLarge,
+    TertiarySmall, NegativeMedium...). A negative strength is a bad trait in the game's fleet screen."""
+    out = {}
+    for e in ET.parse(traits_xml).getroot().iter('Property'):
+        if e.get('value') == 'GcFrigateTraitData' and val(e, 'ID'):
+            out[val(e, 'ID')] = {'n': val(e, 'DisplayName') or '', 'stat': nested(e, 'FrigateStatType', 'FrigateStatType'),
+                                 'str': nested(e, 'Strength', 'FrigateTraitStrength')}
+    return {'traits': out}
 
 
 def ship_screen(reality: Path, spaceship: Path, projectiles: Path, player: Path) -> dict:
@@ -430,6 +544,13 @@ def build(pcbanks: Path, mbinc: str, out_json: Path, timings: dict | None = None
         st_keys |= {k for k in st['buildings'].values() if k} | {k for k in SETTLE_TEXTS + VEHICLE_TEXTS if k}
         jr = journey(mx[TABLES['journey']], mx[TABLES['leveled']])
         st_keys |= journey_keys(jr)                      # kept like the settlement texts
+        st_keys |= set(SQUADRON_TEXTS)
+        pp = procproducts(mx[TABLES['procproducts']])
+        pref = proc_prefixes(pp)
+        st_keys |= pref
+        numbered = re.compile(r'(.+)_(\d+)$')
+        fl = fleet(mx[TABLES['frigatetraits']])
+        st_keys |= {t['n'] for t in fl['traits'].values() if t['n']}
         needed = {it[f] for it in items.values() for f in ('name', 'sub', 'desc') if it.get(f)}
         needed |= st_keys
         needed |= {m[f] for m in mis.values() for f in ('t', 's') if m.get(f)}
@@ -447,6 +568,9 @@ def build(pcbanks: Path, mbinc: str, out_json: Path, timings: dict | None = None
                     continue
                 for e in table_entries(path):
                     key = needed_uc.get((val(e, 'Id') or '').upper())   # tables sometimes differ in case (1x1 / 1X1)
+                    if not key:                                  # numbered words of the procedural products
+                        m = numbered.fullmatch(val(e, 'Id') or '')
+                        key = (val(e, 'Id') if m and m.group(1) in pref else None)
                     if key:
                         t = TAG.sub('', val(e, column) or '').strip()
                         if t:
@@ -472,7 +596,7 @@ def build(pcbanks: Path, mbinc: str, out_json: Path, timings: dict | None = None
            'compiler': subprocess.run([mbinc, 'version'], capture_output=True, text=True).stdout.strip()[-40:],
            'source': 'No Man\'s Sky game files, read with HGPAKtool (MIT) and MBINCompiler (LGPL-3.0)',
            'stack_sizes': stacks,
-           'items': items, 'missions': mis, 'settlement': st, 'texts': texts, 'journey': jr,
+           'items': items, 'missions': mis, 'settlement': st, 'texts': texts, 'journey': jr, 'fleet': fl, 'procproducts': pp,
            'techstats': {**techstats(mx[TABLES['reality']], mx[TABLES['gameplay']], mx[TABLES['inventory']],
                                      mx[TABLES['player']]),
                          'ship': ship_screen(mx[TABLES['reality']], mx[TABLES['spaceship']], mx[TABLES['projectiles']],

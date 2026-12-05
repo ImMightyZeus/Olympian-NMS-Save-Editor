@@ -197,33 +197,21 @@ def tech_cat(item_id: str) -> str | None:
     return None
 
 
-_ADJ = None
-
-
 def adj_group(item_id: str) -> str | None:
-    """Adjacency family of a technology: the base stat it improves. A technology and its upgrade modules share
-    it (photon cannon + photon cannon upgrades), which is what the game links with a coloured frame when they
-    touch. Procedural upgrades carry the base technology's name; None when unknown or not a technology."""
-    global _ADJ
-    d = load()
+    """Adjacency family of a technology: its GcTechnology.BaseStat, the one the game compares between
+    neighbours (a technology and its upgrade modules share it), and links with a coloured frame when they
+    touch. A procedural upgrade takes its template's BaseStat (UP_RAD1 -> T_RAD -> Suit_Protection), as
+    techstats.Grid does. None when unknown or not a technology."""
     it = item(item_id)
-    if not d or not it or it.get('k') not in ('tech', 'proc'):
+    if not it or it.get('k') not in ('tech', 'proc'):
         return None
-    if _ADJ is None:
-        _ADJ = {v['name']: v['stat'] for v in d['items'].values()
-                if v.get('k') == 'tech' and v.get('stat') and v.get('name') and not v.get('upgrade')}
-    if it.get('k') == 'tech':
-        # warp drive access modules (cadmium/emeril/indium) share the hyperdrive stat but do not link in the
-        # game (checked by the user, 18/nov)
-        if str(it.get('name') or '').startswith('HYP_ACCESS'):
-            return None
-        return it.get('stat') or None
-    g = _ADJ.get(it.get('name'))
-    if g:
-        return g
-    first = (it.get('stats') or [''])[0]
-    cands = [b for b in set(_ADJ.values()) if first.startswith(b)]
-    return max(cands, key=len) if cands else None
+    if it.get('k') == 'proc':
+        it = item(it.get('template') or '') or {}
+    # warp drive access modules (cadmium/emeril/indium) share the hyperdrive stat but do not link in the
+    # game (checked by the user, 18/nov)
+    if str(it.get('name') or '').startswith('HYP_ACCESS'):
+        return None
+    return it.get('stat') or None
 
 
 # ------------------------------------------------------------------------- game install ---------
@@ -332,7 +320,29 @@ UI_ICONS = {      # game's own UI icons used by the Summary view (read from icon
     'exocraft': 'frontend~icons~u4products~proctech~roguetech.exocraft.webp',
     'weapon': 'frontend~icons~technology~render.laser1.webp',
     'home': 'frontend~icons~buildable~buildable.basecoreflag.webp',     # base computer: the game's "home"
+    # freighter section: the game's own room icons
+    **{f'room_{r}': f'frontend~icons~buildable~freighterbase~freighterbase_room.{r}.webp'
+       for r in ('fleet', 'refiner', 'extr', 'npcbui', 'npcfar', 'npcsci', 'npcveh', 'npcwea', 'vehicle', 'b')},
+    **{f'fleet_{c}': f'frontend~icons~technology~technology.fleet.{c}.webp'
+       for c in ('combat', 'exploration', 'fuel', 'mining', 'speed', 'trade')},
+    # the HUD marker the game shows when a freighter specialist has a mission for you
+    **{f'mis_{r}': f'hud~icons~missions~{m}.webp' for r, m in (('npcfar', 'farmermission'), ('npcbui', 'buildermission'),
+       ('npcsci', 'sciencemissions'), ('npcveh', 'vehiclemission'), ('npcwea', 'weapguymission'))},
+    'frigate': 'frontend~icons~u4products~product.frigatetoken.webp',
+    'crew': 'frontend~icons~products~product.procfreighter.crew.webp',
+    'archive': 'frontend~icons~buildable~stationparts~buildable.archive.webp',
 }
+
+
+def rank_icon(name: str) -> bytes | None:
+    """The game's journey and faction icons ('rank.distancewalked', 'factions.gek.on')."""
+    z = _zip()
+    if not z or not re.fullmatch(r'[a-z0-9_.]{1,60}', name or ''):
+        return None
+    try:
+        return z.read(f'frontend~icons~rank~{name}.webp')
+    except KeyError:
+        return None
 
 
 def ui_icon(name: str) -> bytes | None:

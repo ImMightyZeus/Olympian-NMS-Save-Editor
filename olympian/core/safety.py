@@ -23,8 +23,9 @@ EXTRA: Path | None = None              # optional second location for every back
 
 
 def game_running() -> bool | None:
-    """True/False when it can be checked; None when it cannot. Windows: tasklist. Linux (Proton, the game
-    runs as NMS.exe): /proc. macOS (native game): pgrep."""
+    """True/False when it can be checked; None when it cannot. Windows: tasklist (no administrator rights needed;
+    the Steam and the Xbox / Game Pass builds both run as NMS.exe). Linux (Proton, the game runs as NMS.exe):
+    /proc. macOS (native game): pgrep."""
     try:
         if sys.platform == 'win32':
             out = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq NMS.exe', '/NH'], capture_output=True,

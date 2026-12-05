@@ -12,6 +12,7 @@ changed since the import, with the game closed and a full copy of the folder fir
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import struct
@@ -99,7 +100,7 @@ def _xbox_files(r: Path) -> dict[int, dict[str, tuple[bytes, bytes]]]:
     out: dict[int, dict] = {}
     for e in _rd_index(r / 'containers.index'):
         m = _XSLOT.match(e['name'])
-        if not m:
+        if not m or e['state'] == 3:                   # 3: deleted (its folder is gone; see xboxwrite.DELETED)
             continue
         d = r / e['dir']
         files = _rd_container(d / f"container.{e['num']}")
@@ -277,10 +278,13 @@ def info(base: Path, rid: str) -> dict:
 
 
 def listing(base: Path) -> list[dict]:
+    """Other players' saves only: the player's own Xbox slots (native) are listed from Start, not here."""
     out = []
     for d in sorted(root(base).glob('imp_*'), reverse=True):
         try:
             i = info(base, d.name)
+            if i.get('native'):
+                continue
             i['summary'] = ops.describe_slot(SaveFolder(d), 1)
         except Exception as e:  # noqa: BLE001
             i = {'id': d.name, 'error': str(e)}
@@ -359,6 +363,60 @@ def export_steam(base: Path, rid: str, dest: str, slot: int, own_folder: str | N
     return {'folder': str(out), 'files': names}
 
 
+SHARE = {
+    'es': ("Partida de No Man's Sky preparada por Olympian NMS Save Editor para llevarla a Xbox / Game Pass ({label}).\n\n"
+           "En la PC donde está el juego de Xbox / Game Pass:\n"
+           "1. Cierra No Man's Sky.\n"
+           "2. Abre Olympian, ve a Inicio → Partidas de otros jugadores → Importar, y elige esta carpeta.\n"
+           "3. En la tarjeta de la partida importada pulsa «A Xbox…» y elige un slot libre.\n"
+           "4. Abre el juego, carga la partida y comprueba que sigue ahí después de que la nube sincronice."),
+    'en': ("No Man's Sky save prepared by Olympian NMS Save Editor to take it to Xbox / Game Pass ({label}).\n\n"
+           "On the PC with the Xbox / Game Pass game:\n"
+           "1. Close No Man's Sky.\n"
+           "2. Open Olympian, go to Start → Other players' saves → Import, and choose this folder.\n"
+           "3. On the card of the imported save press \"To Xbox…\" and choose a free slot.\n"
+           "4. Start the game, load the save and check it is still there after the cloud syncs."),
+    'ru': ("Сохранение No Man's Sky, подготовленное Olympian NMS Save Editor для переноса в Xbox / Game Pass ({label}).\n\n"
+           "На ПК с игрой Xbox / Game Pass:\n"
+           "1. Закрой No Man's Sky.\n"
+           "2. Открой Olympian: Начало → Сохранения других игроков → Импорт, и выбери эту папку.\n"
+           "3. На карточке импортированного сохранения нажми «В Xbox…» и выбери свободный слот.\n"
+           "4. Запусти игру, загрузи сохранение и проверь, что оно на месте после синхронизации с облаком."),
+}
+
+
+def share_for_xbox(own_folder: str, slot: int, dest: str, lang: str = 'es') -> dict:
+    """One of the player's own Steam slots, as saved on disk, written as slot 1 into a new subfolder of `dest`
+    (never the save folder itself), with the steps to take it into Xbox / Game Pass on another PC."""
+    if not 1 <= int(slot) <= 15:
+        raise ValueError('slot_invalid')
+    d = Path(str(dest).strip().strip('"'))
+    if not d.is_dir():
+        raise FileNotFoundError('export_dest')
+    own = Path(own_folder).resolve()
+    if d.resolve() == own or own in d.resolve().parents:
+        raise PermissionError('export_own_folder')
+    files = []
+    for n, fi in enumerate(files_of_slot(int(slot)), 1):
+        f = SaveFile(Path(own_folder), fi)
+        if f.exists():
+            f.load()
+            files.append((n, f))
+    if not files:
+        raise LookupError('source_missing')
+    label = files[-1][1].meta.name or f'Slot {slot}'
+    safe = re.sub(r'[^\w\- ]+', '', label).strip().replace(' ', '_')[:40] or 'save'
+    out = d / f'Olympian_to_Xbox_{safe}_{time.strftime("%Y%m%d_%H%M%S")}'
+    out.mkdir()
+    names = []
+    for n, f in files:
+        _write_pair(out, n, f.raw, f.meta)
+        names += list(file_names(n))
+    lang = lang if lang in SHARE else 'en'
+    (out / ('LEEME.txt' if lang == 'es' else 'README.txt')).write_text(SHARE[lang].format(label=label), encoding='utf-8')
+    return {'folder': str(out), 'files': names}
+
+
 # ---- writing back to Xbox / Game Pass ---------------------------------------------------------------
 
 def _xbox_checks(base: Path, rid: str) -> tuple[dict, Path, list[str]]:
@@ -377,10 +435,11 @@ def _xbox_checks(base: Path, rid: str) -> tuple[dict, Path, list[str]]:
     return i, r, problems
 
 
-def _xbox_pairs(src: Path, slot: int):
-    """[(container name, raw json, 360-byte Xbox meta)] from the workspace (slot 1: auto, manual)."""
+def _xbox_pairs(src: Path, slot: int, src_slot: int = 1):
+    """[(container name for Xbox slot `slot`, raw json, 360-byte Xbox meta)] from Steam-format slot `src_slot` of a
+    folder (the workspace keeps it as slot 1: auto, manual)."""
     out = []
-    for n, kind in ((1, 'Auto'), (2, 'Manual')):
+    for n, kind in ((2 * src_slot - 1, 'Auto'), (2 * src_slot, 'Manual')):
         f = SaveFile(src, n)
         if not f.exists():
             continue
@@ -432,3 +491,225 @@ def export_xbox(base: Path, rid: str, game_running) -> dict:
     i['xbox']['state'] = _xbox_state(r, slot)
     (src / 'import.json').write_text(json.dumps(i, ensure_ascii=False, indent=1), encoding='utf-8')
     return {'root': str(r), 'written': written, 'backup': str(backup)}
+
+
+# ---- Xbox / Game Pass, native (v0.11.0) ----------------------------------------------------------------------
+# The player's own Game Pass saves are opened directly from Start. Under the hood each slot is kept as a working
+# copy in Steam format (the same as an imported save), and every Save writes it straight back into the wgs folder
+# with export_xbox (backup of the whole folder first, refused if the game saved that slot meanwhile, read back).
+
+PACKAGE_GLOB = 'HelloGames.NoMansSky_*'
+
+
+def native_roots() -> list[dict]:
+    """The wgs folders of No Man's Sky on this PC: one per Xbox account that has played it."""
+    env = os.environ.get('OLYMPIAN_XBOX_ROOTS')                   # tests (and manual checks) point here
+    bases = [Path(p) for p in env.split(os.pathsep)] if env else []
+    if not env and os.name == 'nt' and os.environ.get('LOCALAPPDATA'):
+        for pkg in (Path(os.environ['LOCALAPPDATA']) / 'Packages').glob(PACKAGE_GLOB):
+            bases.append(pkg / 'SystemAppData' / 'wgs')
+    out = []
+    for b in bases:
+        for d in sorted(b.glob('*')) if b.is_dir() else []:
+            if (d / 'containers.index').is_file():
+                out.append({'root': str(d), 'account': d.name.split('_')[0]})
+    return out
+
+
+def native_slots(rootdir: str) -> dict:
+    if not any(r['root'] == str(rootdir) for r in native_roots()):
+        raise LookupError('xbox_root_unknown')
+    return scan(str(rootdir))
+
+
+def _native_find(base: Path, rootdir: str, slot: int) -> str | None:
+    for d in sorted(root(base).glob('imp_*')):
+        try:
+            i = json.loads((d / 'import.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            continue
+        if i.get('native') and (i.get('xbox') or {}).get('root') == str(rootdir) and i.get('slot') == int(slot):
+            return d.name
+    return None
+
+
+def native_open(base: Path, rootdir: str, slot: int) -> dict:
+    """The working copy of one Xbox slot, refreshed from the wgs folder when the game saved since."""
+    if not any(r['root'] == str(rootdir) for r in native_roots()):
+        raise LookupError('xbox_root_unknown')
+    rid = _native_find(base, rootdir, slot)
+    if rid:
+        i = info(base, rid)
+        if _xbox_state(Path(rootdir), int(slot)) == i['xbox'].get('state'):
+            return i                                         # the copy is what the game has
+        d = folder_of(base, rid)
+        keep = d / '_before_refresh' / time.strftime('%Y%m%d_%H%M%S')    # never lose the previous copy
+        keep.mkdir(parents=True)
+        for p in d.glob('*.hg'):
+            shutil.copy2(p, keep / p.name)
+        s = Source(rootdir)
+        try:
+            for fi, raw, meta in s.raws(int(slot)):
+                _write_pair(d, fi, raw, meta)
+        finally:
+            s.close()
+        i['xbox']['state'] = _xbox_state(Path(rootdir), int(slot))
+        i['refreshed'] = int(time.time())
+        (d / 'import.json').write_text(json.dumps(i, ensure_ascii=False, indent=1), encoding='utf-8')
+        return i
+    i = do_import(base, str(rootdir), int(slot), f'Xbox · Slot {int(slot)}', readonly=False)
+    i['native'] = True
+    i['account'] = Path(rootdir).name.split('_')[0]
+    (folder_of(base, i['id']) / 'import.json').write_text(json.dumps(i, ensure_ascii=False, indent=1), encoding='utf-8')
+    return i
+
+
+# ---- Xbox / Game Pass slots from Start (v0.11.0): backup, restore a slot, copy a slot ---------------------------
+# Every write is preceded by a clean copy of the whole wgs folder of that account, refused while the game is
+# open, and read back afterwards. Only containers the game already created are written (a slot the game never
+# used has no container yet; the game creates it, Olympian does not), plus deleted ones restored from a backup.
+
+def _xbox_backup_dir(base: Path, rootdir: str) -> Path:
+    acct = Path(rootdir).name.split('_')[0] or 'account'
+    p = root(base) / '_xbox_backups' / re.sub(r'[^A-Za-z0-9]', '', acct)
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+def _known_root(rootdir: str) -> Path:
+    if not any(r['root'] == str(rootdir) for r in native_roots()):
+        raise LookupError('xbox_root_unknown')
+    return Path(rootdir)
+
+
+def xbox_backup(base: Path, rootdir: str, note: str = '') -> dict:
+    from . import xboxwrite as X
+    r = _known_root(rootdir)
+    dst = _xbox_backup_dir(base, rootdir) / time.strftime('%Y%m%d_%H%M%S')
+    n = 1
+    while dst.exists():
+        dst = dst.with_name(dst.name.split('~')[0] + f'~{n}')
+        n += 1
+    X.clean_copy(r, dst)
+    (dst / 'olympian.json').write_text(json.dumps({'note': note, 'time': time.time(),
+                                                    'slots': sorted(_xbox_files(dst))}), encoding='utf-8')
+    return {'id': dst.name, 'path': str(dst)}
+
+
+def xbox_backups(base: Path, rootdir: str) -> list[dict]:
+    _known_root(rootdir)
+    out = []
+    for d in sorted(_xbox_backup_dir(base, rootdir).iterdir(), reverse=True):
+        if not (d / 'containers.index').is_file():
+            continue
+        try:
+            meta = json.loads((d / 'olympian.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            meta = {}
+        try:
+            slots = sorted(_xbox_files(d))
+        except Exception:                      # an unreadable backup is listed, not used
+            slots = []
+        out.append({'id': d.name, 'time': meta.get('time') or d.stat().st_mtime, 'note': meta.get('note') or '',
+                    'slots': slots})
+    return out
+
+
+def _write_slot(r: Path, slot: int, pairs: dict) -> list[str]:
+    """pairs: {'Auto'|'Manual': (data, meta)} written into Slot<slot><kind>; verified by reading back."""
+    from . import xboxwrite as X
+    names = {e.name for e in X.read_index(r / 'containers.index').entries if e.state != X.DELETED}
+    todo = {kind: v for kind, v in pairs.items() if f'Slot{slot}{kind}' in names}
+    if not todo:
+        raise LookupError('xbox_no_container')
+    for kind, (data, meta) in todo.items():
+        X.replace_container(r, f'Slot{slot}{kind}', data, meta)
+    got = _xbox_files(r).get(slot, {})
+    for kind, (data, meta) in todo.items():
+        if got.get(kind) != (data, meta):
+            raise ValueError('xbox_verify')
+    return [f'Slot{slot}{kind}' for kind in todo]
+
+
+def xbox_slot_files(rootdir: str, slot: int) -> list[SaveFile]:
+    """One of the player's own Xbox slots, read straight from the wgs folder (manual save first). Read only."""
+    s = Source(str(_known_root(rootdir)))
+    try:
+        files = [SaveFile(s.xbox, fi, raw=raw, meta=meta) for fi, raw, meta in s.raws(int(slot))]
+    finally:
+        s.close()
+    return sorted(files, key=lambda f: f.file_index % 2)
+
+
+def xbox_deleted(rootdir: str) -> list[int]:
+    """Slots whose containers were all deleted (by Olympian or the game): they can still be restored from a backup."""
+    from . import xboxwrite as X
+    st: dict[int, set] = {}
+    for e in X.read_index(Path(rootdir) / 'containers.index').entries:
+        m = _XSLOT.match(e.name)
+        if m:
+            st.setdefault(int(m.group(1)), set()).add(e.state == X.DELETED)
+    return sorted(n for n, v in st.items() if v == {True})
+
+
+def xbox_slot_op(base: Path, rootdir: str, op: str, params: dict, game_running) -> dict:
+    """op 'restore' {backup, slot}: that slot as it was in a backup; op 'copy' {src, dst}: one slot over another;
+    op 'delete' {slot}: both containers of a slot go (a backup of the whole folder first)."""
+    from . import xboxwrite as X
+    r = _known_root(rootdir)
+    if game_running is True:
+        raise PermissionError('game_running')
+    if op == 'delete':
+        slot = int(params.get('slot'))
+        if not _xbox_files(r).get(slot):
+            raise LookupError('xbox_slot_empty')
+        live = [e.name for e in X.read_index(r / 'containers.index').entries
+                if e.state != X.DELETED and e.name in (f'Slot{slot}Auto', f'Slot{slot}Manual')]
+        before = xbox_backup(base, rootdir, note=f'delete {slot}')
+        for name in live:
+            X.delete_container(r, name)
+        if _xbox_files(r).get(slot):
+            raise ValueError('xbox_verify')
+        return {'written': live, 'deleted': live, 'backup': before['id']}
+    if op == 'restore':
+        src_dir = _xbox_backup_dir(base, rootdir) / str(params.get('backup') or '')
+        if not re.fullmatch(r'\d{8}_\d{6}(~\d+)?', src_dir.name) or not (src_dir / 'containers.index').is_file():
+            raise LookupError('xbox_backup_missing')
+        slot = int(params.get('slot'))
+        pairs = _xbox_files(src_dir).get(slot)
+        dst_slot = slot
+    elif op == 'copy':
+        slot, dst_slot = int(params.get('src')), int(params.get('dst'))
+        if slot == dst_slot:
+            raise ValueError('xbox_same_slot')
+        pairs = _xbox_files(r).get(slot)
+    elif op == 'from_steam':                             # one of the player's own Steam slots into a FREE Xbox slot
+        slot, dst_slot = int(params.get('src')), int(params.get('dst'))
+        if not 1 <= dst_slot <= 15:
+            raise ValueError('slot_invalid')
+        if _xbox_files(r).get(dst_slot):
+            raise PermissionError('xbox_slot_not_free')
+        steam = Path(str(params.get('steam_folder') or ''))
+        pairs, removed = {}, {}
+        for name, raw, meta in _xbox_pairs(steam, dst_slot, slot):
+            raw, removed['bases'], removed['settlements'] = ops.without_bases(raw)
+            pairs[name[len(f'Slot{dst_slot}'):]] = X.pack_save(raw, meta)
+    else:
+        raise LookupError(op)
+    if not pairs:
+        raise LookupError('xbox_slot_empty')
+    before = xbox_backup(base, rootdir, note=f'{op} {slot}->{dst_slot}')
+    if op == 'from_steam':                               # live containers of an empty slot are reused, deleted ones
+        live = {e.name: e.state for e in X.read_index(r / 'containers.index').entries}   # revived, missing ones created
+        for kind in pairs:
+            name = f'Slot{dst_slot}{kind}'
+            if name not in live:
+                X.create_container(r, name)
+            elif live[name] == X.DELETED:
+                X.revive_container(r, name)
+    if op == 'restore':                                  # a deleted slot comes back in new folders
+        for e in X.read_index(r / 'containers.index').entries:
+            if e.state == X.DELETED and e.name in {f'Slot{dst_slot}{kind}' for kind in pairs}:
+                X.revive_container(r, e.name)
+    written = _write_slot(r, dst_slot, pairs)
+    return {'written': written, 'backup': before['id'], **({'removed': removed} if op == 'from_steam' else {})}

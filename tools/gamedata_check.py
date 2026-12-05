@@ -52,6 +52,11 @@ WINGET_DOTNET = ['winget', 'install', '-e', '--id', 'Microsoft.DotNet.Runtime.10
                  '--accept-package-agreements', '--accept-source-agreements']
 PY_PACKAGES = ('hgpaktool', 'pillow')
 SHIPTYPES = 'textures/ui/frontend/icons/shiptypes/'
+RANK = 'textures/ui/frontend/icons/rank/'
+RANK_SIZE = 128
+# HUD markers the game shows when a freighter specialist has a mission (Freighter > Staff)
+MISSION_MARKERS = [f'textures/ui/hud/icons/missions/{m}.dds' for m in
+                   ('farmermission', 'buildermission', 'sciencemissions', 'vehiclemission', 'weapguymission')]
 ICON_SIZE, SHIPTYPE_SIZE, WEBP_QUALITY = 64, 128, 80
 REPORT = ROOT / 'gamedata_check_report.txt'
 
@@ -305,6 +310,10 @@ def icon_jobs(data: dict, pak_names: set[str]) -> dict[str, tuple[str, int]]:
         base = n[len(SHIPTYPES):]
         if n.startswith(SHIPTYPES) and base.startswith('type') and base.endswith('.dds') and '/' not in base:
             jobs[f'shiptype~{base[:-4]}.webp'] = (n, SHIPTYPE_SIZE)
+        if n.startswith(RANK) and n.endswith('.dds') and '/' not in n[len(RANK):]:     # journey medals, factions
+            jobs[gamedata._icon_key(n)] = (n, RANK_SIZE)
+    for n in MISSION_MARKERS:
+        jobs[gamedata._icon_key(n)] = (n, RANK_SIZE)
     return jobs
 
 

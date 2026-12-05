@@ -1,5 +1,111 @@
 # Changelog
 
+## 0.11.0 — in progress (2026-12-05) — freighter, Xbox / Game Pass, journey like the game
+
+### Freighter (new section)
+- **Card:** its inventories first (technology and cargo, with open cells and expand to the max), then name (rename),
+  kind, captain, location, seed and the rooms of the freighter base.
+- **Squadron:** each pilot's "Pilot information" as the game shows it (two skills, a virtue and a quirk with their
+  grade, confirmed kills and a note about the ship). The game builds it from the pilot's seed and rank; checked in
+  game. **Move** (swap places), **copy** and **dismiss** pilots, staged with preview.
+- **Ship storage:** stored ships with their screen values (damage, shield, hyperdrive, manoeuvrability). **Store a
+  ship** (first free place, technology kept, cargo lost as in the game or moved to another active ship; the next
+  active ship becomes primary) and **take it out** (the next stored ships move up one place).
+- **Frigates:** stats as bars, traits with the game's names and colours, and a ring with the share of successful
+  events (green ≥ 80 %, orange 50–79 %, red < 50 %).
+- **Staff:** each specialist's missions listed like the Missions view (the game's names, the step saved, missions
+  that share a title grouped).
+- **Refiners:** what each refiner holds, idle / working / done, and when it last finished (checked in game).
+- **Stellar extractor:** what it holds in each slot (what it produces depends on the system).
+- **Expeditions:** each event as ✔ / ✖ / pending, with a note when it asked for your intervention.
+
+- **Card in two columns:** the freighter and its inventories on the left, the rooms as a grid of the game's icons on
+  the right. The storage rooms have their own box, with the name you gave each container (or "Storage 0…9") and a
+  link that opens it in Inventories.
+- **Frigates:** the specialty is shown as its icon; **rename** a frigate (empty = the game's name).
+- **Expeditions** in three columns; each frigate shows its specialty icon, number and class.
+- **Staff:** each specialist with the marker the game shows when they have a mission for you.
+- **Stellar extractor:** an estimate of what it gathered since the last save (about 15.9 per hour, from the game's
+  data; not confirmed in game yet).
+
+- **Freighter stats** like the game's freighter screen: hyperdrive range, warp efficiency, storage space and fleet
+  coordination, worked out with the game's own rules (checked against seven in-game screenshots).
+- **Squadron:** bring in a pilot from another save (another slot, an imported save or an Xbox slot), copied exactly
+  as the game stored it.
+
+### Xbox / Game Pass
+- A save going to another account ("To Xbox…", or "To Steam…" from an imported save) loses every base except
+  the freighter and the corvettes, and the original owner's settlements.
+- The slot switcher at the top also lists the other slots of the same Xbox account.
+- Open and edit the player's own Game Pass saves directly from Start (working copy, whole-folder backup before
+  every write, read back, refused if the game saved that slot meanwhile; refreshed when the game saved).
+- Start asks which platform first when both are on the PC.
+- **Back up** an account's whole save folder, **copy** one slot over another and **restore** a slot from a backup
+  (backup first, never with the game open, read back; only slots the game already created).
+
+- **Delete** an Xbox slot (whole-folder backup first; the slot is marked deleted in the index, as the game's
+  format does, so the cloud removes it too) and restore it from Start.
+- **Export** a save (an Xbox slot or an imported save) to a free Steam slot, with its manifest. Loading it in game
+  is not tested yet.
+- The check that the game is open also covers the Game Pass build.
+- **Steam → Xbox:** write a Steam slot (as saved on disk) into a free Xbox / Game Pass slot, creating the slot the
+  way the Xbox save system does (new random folders, marked as created so the cloud uploads it). Whole-folder
+  backup first. Not tested in game yet.
+- **Steam → Xbox on another PC:** the same button packs a Steam slot into a folder with the steps; on the PC with
+  the Xbox / Game Pass game it is imported and written into a free slot with "To Xbox…" from its card.
+
+### Inventories
+- **Technology grids like the game's** in every inventory: a coloured frame around each group that gets the
+  adjacency bonus, the class badge of each upgrade and the charge only on technology that is charged.
+- **Corvette storage** takes only building and customisation parts (dragging, both move buttons and adding).
+- **Treasures and other seeded products** (fossils, samples, salvage…): their real name, rarity, value, age and
+  description in the tooltip, generated from the seed the way the game does (checked in game).
+- **Exosuit, freighter and multi-tool grids:** auto-sort technology (choose up to two technologies to favour),
+  repair everything, recharge everything, open closed cells and expand to the largest size the game allows.
+- **Dragging several selected items** drops them where you let go, keeping their shape; the preview says when they
+  do not fit there.
+
+### Ships
+- Auto-sort shows the real name of a weapon that has only an upgrade installed (not its raw id).
+- **Damage potential** now matches the game for corvettes too: weapon damage, fire rate, shots and heat get no
+  adjacency bonus (range does). Corvette manoeuvrability is still hidden.
+- **Fix technology** is now a ⚠ button beside auto-sort; its tooltip lists what each unsupported technology becomes.
+- **Auto-sort, your priorities:** the four stats are tiles you click to pick (up to two; with two picked, clicking
+  another swaps it for the last one picked). With two picks and 3 or more supercharged slots, a slider (25–75 %)
+  shares the supercharged slots between them; then both come first for adjacency, and lastly everything else.
+  With fewer supercharged slots they are shared out automatically. A stat with fewer modules than its share gives
+  the rest to the other one, and the result says so.
+- **Auto-sort in every grid:** the exosuit, freighter and multi-tool get the same tiles and supercharged split as
+  ships.
+- **Auto-sort, tidier families:** modules of a family no longer stay in a row when a block fits (for example four
+  shields in a line become a 2×2 block plus one); this also applies to the exosuit, freighter and multi-tool.
+
+### Summary
+- **Journey like the game:** each medal with the game's icon inside a ring of 10 stars, the level's name in gold,
+  the total, and either "Highest Medal Achieved" or the next goal ("3,993.5/4,500 minutes survived on extreme worlds").
+- **Reputation:** every faction of the journey page, now also the Arena League and the Autophage, with the title
+  you hold shown (e.g. "Trade Lord"); details stay in the tooltip.
+
+### Settlements
+- The advisor plan uses each building's full name from the game (the one you chose for the lot); a type with a
+  single name in the game (fishing pond, town centre…) gets it without teaching; ✎ next to a lot still unnamed.
+- **Pending decision:** the request with its options and what each one does (stats, possible traits, rewards), and
+  which one helps the settlement's weak stats most. When the save keeps only the type of decision, every request of
+  that type is listed.
+- **Exact building names:** when you tell Olympian a lot's building, you can also pick its name in the game (the game
+  chooses one of several names and the save does not keep which).
+- **Ready to collect:** upgrades and building stages whose timer has run out, across all settlements, and what
+  finishes next.
+- **Tell Olympian a lot's building** (click the lot) so it can work out when its timers end.
+- **Advisor with a plan:** debt first, then happiness and security, from the game's own building data.
+
+### Missions
+- The stage label reads "At stage N", with a plainer explanation: it is where the save left the mission, not a
+  percentage.
+
+### Other
+- Russian: the project's standard texts (stance on mods, acknowledgements, AI disclosure) in README.ru and About.
+
 ## 0.10.0 — 2026-11-27 — exact values, auto-sort, imported saves, Russian, Linux/macOS
 
 ### Values like the game

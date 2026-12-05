@@ -35,7 +35,7 @@ import secrets
 from functools import lru_cache
 
 from . import gamedata, jspan
-from .ops import FileChange, Plan, _common_checks, load_slot, msg, ship_type
+from .ops import FileChange, Plan, _common_checks, load_slot, manual_only, msg, ship_type
 from .savefile import SaveFile, SaveFolder, file_names
 
 CHESTS = [f'Chest{i}Inventory' for i in range(1, 11)]
@@ -235,13 +235,15 @@ def describe(files: list[SaveFile], lang: str = 'es') -> dict:
         if c['kind'] == 'shiptech':                      # ships' technology: in the Naves view
             continue
         items = []
+        works = c['kind'] in TECH_KINDS or c['kind'] == 'vehicle'     # where technology is installed, not stored
         for it in c['inv'][k.s('Slots')]:
             x, y = _xy(it, k)
             iid, t = it[k.s('Id')], _type(it, k)
+            dmg = t == 'Technology' and (it.get(k.s('DamageFactor'), 0) > 0 or not it.get(k.s('FullyInstalled'), True))
             items.append([x, y, iid, it[k.s('Amount')], it[k.s('MaxAmount')], t,
-                          gamedata.resolve(iid), item_group(iid, t),
-                          t == 'Technology' and (it.get(k.s('DamageFactor'), 0) > 0
-                                                 or not it.get(k.s('FullyInstalled'), True))])
+                          gamedata.resolve(iid), item_group(iid, t), dmg,
+                          gamedata.adj_group(iid) if works and t == 'Technology' and not dmg else None,
+                          t == 'Technology' and bool(gamedata.chargeable(iid))])
         out.append({'id': c['id'], 'kind': c['kind'], 'name': c['name'], 'group': c['group'],
                     'ship': c.get('ship'), 'ship_type': c.get('ship_type'), 'vehicle': c.get('vehicle'),
                     'vname': vehicle_name(c['vehicle'], lang) if 'vehicle' in c else '', 'mt': c.get('mt'),
@@ -253,7 +255,20 @@ def describe(files: list[SaveFile], lang: str = 'es') -> dict:
         for it in c['items']:
             if it[6] and it[6] not in meta:
                 meta[it[6]] = [value(it[2]), rank(it[2])]
-    return {'level': level, 'containers': out, 'meta': meta}
+    # seeded procedural products (treasures, fossils, samples...): what the game generates from the seed
+    from . import procgen
+    procs = {}
+    for c in out:
+        for it in c['items']:
+            iid = str(it[2] or '')
+            if '#' in iid and iid not in procs and it[5] != 'Technology':
+                try:
+                    pr = procgen.product(iid, lang)
+                except Exception:              # a product the rules do not cover keeps its generic name
+                    pr = None
+                if pr:
+                    procs[iid] = pr
+    return {'level': level, 'containers': out, 'meta': meta, 'procs': procs}
 
 
 # ------------------------------------------------------------------------------- editing -------
@@ -481,6 +496,9 @@ def _move(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
     if cross and (it['_t'] not in TYPE_ORDER or (other and other['_t'] not in TYPE_ORDER)):
         plan.messages.append(msg('block', 'inv_tech_cross', **lab))
         return False
+    if cross and (corvette_refuses(db.c, it['_id']) or (other and corvette_refuses(sb.c, other['_id']))):
+        plan.messages.append(msg('block', 'inv_corvette_only', n=1))
+        return False
 
     # same item on the target cell -> merge up to the target's limit
     if other and other['_id'] == it['_id'] and other['_t'] == it['_t'] and it['_t'] in TYPE_ORDER:
@@ -657,6 +675,17 @@ def gather_sources(ie_or_cont, cid: str, scope: str) -> list[str]:
     return [x for kind in kinds for x, c in cont.items() if x != cid and c['kind'] == kind]
 
 
+CORVETTE_CATS = ('BuildingPart', 'CustomisationPart')   # the corvette workshop cache only ever holds parts
+
+
+def corvette_refuses(c: dict, item_id: str) -> bool:
+    """The corvette storage takes only corvette / building parts and customisation parts. The game has no
+    check of its own (it accepts anything an editor puts there), so Olympian keeps it to what the game fills it with."""
+    if c.get('kind') != 'corvette':
+        return False
+    return (gamedata.item(gamedata.resolve(item_id) or '') or {}).get('cat') not in CORVETTE_CATS
+
+
 def _transfer(ie: InvEdit, tb: _Box, sb: _Box, entry: list, free: list) -> tuple[str, int]:
     """Move one stack of sb into tb: top up equal stacks, then free cells (with tb's stack limit).
     -> ('all' | 'part' | 'none' | 'unknown', units moved). `free` is consumed."""
@@ -664,6 +693,8 @@ def _transfer(ie: InvEdit, tb: _Box, sb: _Box, entry: list, free: list) -> tuple
     p = entry[1]
     j = sb.items.index(entry)
     info = sb.info(j)
+    if corvette_refuses(tb.c, info['_id']):
+        return 'corvette', 0
     mx = max_in(info, tb.c['group'], sb.c['group'], ie.level)
     if mx is None:
         return 'unknown', 0
@@ -709,7 +740,7 @@ def _gather(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
     ie.totals_before = ie.totals({tb, *srcs})
     taken = {_xy(p, k) for _b, p in tb.items}
     free = _free_cells(tb, k, taken)
-    moved = units = left = unknown = 0
+    moved = units = left = unknown = refused = 0
     for sb in srcs:
         for entry in list(sb.items):
             p = entry[1]
@@ -721,6 +752,10 @@ def _gather(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
             moved += res == 'all'
             left += res in ('part', 'none')
             unknown += res == 'unknown'
+            refused += res == 'corvette'
+    if not units and refused and not left:
+        plan.messages.append(msg('block', 'inv_corvette_only', n=refused))
+        return False
     if not units:
         plan.messages.append(msg('block', 'inv_gather_full' if left else 'inv_gather_none', group=grp,
                                  inv=_label(tb.c)))
@@ -730,6 +765,8 @@ def _gather(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
         plan.messages.append(msg('warn', 'inv_gather_left', n=left, inv=_label(tb.c)))
     if unknown:
         plan.messages.append(msg('warn', 'inv_gather_unknown', n=unknown))
+    if refused:
+        plan.messages.append(msg('warn', 'inv_corvette_only', n=refused))
     return True
 
 
@@ -755,7 +792,7 @@ def _gather_id(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
     ie.totals_before = ie.totals({tb, *srcs})
     taken = {_xy(p, k) for _b, p in tb.items}
     free = _free_cells(tb, k, taken)
-    moved = units = left = unknown = 0
+    moved = units = left = unknown = refused = 0
     for sb in srcs:
         for entry in list(sb.items):
             if entry[1][k.s('Id')] != iid or _type(entry[1], k) not in TYPE_ORDER:
@@ -765,7 +802,11 @@ def _gather_id(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
             moved += res == 'all'
             left += res in ('part', 'none')
             unknown += res == 'unknown'
+            refused += res == 'corvette'
     item = str(iid).lstrip('^')
+    if not units and refused and not left:
+        plan.messages.append(msg('block', 'inv_corvette_only', n=refused))
+        return False
     if not units:
         plan.messages.append(msg('block', 'inv_gather_item_full' if left else 'inv_gather_item_none', item=item,
                                  inv=_label(tb.c)))
@@ -775,6 +816,8 @@ def _gather_id(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
         plan.messages.append(msg('warn', 'inv_gather_left', n=left, inv=_label(tb.c)))
     if unknown:
         plan.messages.append(msg('warn', 'inv_gather_unknown', n=unknown))
+    if refused:
+        plan.messages.append(msg('warn', 'inv_corvette_only', n=refused))
     return True
 
 
@@ -818,7 +861,7 @@ def _move_many(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
         plan.messages.append(msg('block', 'inv_move_empty'))
         return False
     free = _free_cells(tb, k, {_xy(p, k) for _b, p in tb.items})
-    moved = units = left = unknown = tech = 0
+    moved = units = left = unknown = tech = refused = 0
     for entry in entries:
         if _type(entry[1], k) not in TYPE_ORDER:
             tech += 1
@@ -828,6 +871,10 @@ def _move_many(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
         moved += res == 'all'
         left += res in ('part', 'none')
         unknown += res == 'unknown'
+        refused += res == 'corvette'
+    if not units and refused and not left:
+        plan.messages.append(msg('block', 'inv_corvette_only', n=refused))
+        return False
     if not units:
         plan.messages.append(msg('block', 'inv_many_none', dst=_label(tb.c)))
         return False
@@ -836,8 +883,77 @@ def _move_many(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
         plan.messages.append(msg('warn', 'inv_gather_left', n=left, inv=_label(tb.c)))
     if unknown:
         plan.messages.append(msg('warn', 'inv_gather_unknown', n=unknown))
+    if refused:
+        plan.messages.append(msg('warn', 'inv_corvette_only', n=refused))
     if tech:
         plan.messages.append(msg('warn', 'inv_tech_cross'))
+    return True
+
+
+def _move_shape(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
+    """Several selected cells dragged together: they land where they were dropped, keeping their shape (the
+    dragged cell goes to the chosen cell and the others keep their distance to it). Nothing moves if one of
+    them does not fit there (locked cell, outside the grid, or a cell taken by something not being moved)."""
+    k = ie.k
+    src, dst, cells = str(params.get('src')), str(params.get('dst')), _cells_param(params.get('cells'))
+    try:
+        anchor = tuple(int(v) for v in params.get('anchor'))
+        to = tuple(int(v) for v in params.get('to'))
+    except (TypeError, ValueError):
+        anchor = to = None
+    if src not in ie.cont or dst not in ie.cont or not cells or not anchor or not to or tuple(anchor) not in cells:
+        plan.messages.append(msg('block', 'inv_move_invalid'))
+        return False
+    sb, tb = ie.box(src), ie.box(dst)
+    ie.totals_before = ie.totals({sb, tb})
+    dx, dy = to[0] - anchor[0], to[1] - anchor[1]
+    if src == dst and not dx and not dy:
+        plan.messages.append(msg('block', 'inv_move_invalid'))
+        return False
+    idx = [sb.at(c) for c in cells]
+    if any(j is None for j in idx):
+        plan.messages.append(msg('block', 'inv_move_empty'))
+        return False
+    same = src == dst
+    moving = set(cells) if same else set()
+    bad, cross_tech = [], 0
+    for c, j in zip(cells, idx):
+        t = (c[0] + dx, c[1] + dy)
+        if not same and _type(sb.items[j][1], k) not in TYPE_ORDER:
+            cross_tech += 1
+        if t not in tb.c['valid'] or (tb.at(t) is not None and t not in moving):
+            bad.append(f'{t[0] + 1}·{t[1] + 1}')
+    if cross_tech:
+        plan.messages.append(msg('block', 'inv_tech_cross'))
+        return False
+    refused = 0 if same else sum(corvette_refuses(tb.c, sb.items[j][1][k.s('Id')]) for j in idx)
+    if refused:
+        plan.messages.append(msg('block', 'inv_corvette_only', n=refused))
+        return False
+    if bad:
+        plan.messages.append(msg('block', 'inv_shape_nofit', n=len(bad), cells=' '.join(bad), dst=_label(tb.c)))
+        return False
+    if same:
+        for c, j in zip(cells, idx):
+            sb.set_xy(j, (c[0] + dx, c[1] + dy))
+    else:
+        limits = []
+        for c, j in zip(cells, idx):
+            it = sb.info(j)
+            mx = max_in(it, tb.c['group'], sb.c['group'], ie.level)
+            if mx is None or not _fits_amount(it, mx):
+                plan.messages.append(msg('block', 'inv_shape_limit', item=gamedata.resolve(it['_id']) or it['_id'], mx=mx or 0))
+                return False
+            limits.append((c, j, it, mx))
+        for c, j, it, mx in sorted(limits, key=lambda x: -x[1]):        # take from the end so indices hold
+            entry = sb.take(j)
+            tb.put(entry)
+            jj = len(tb.items) - 1
+            tb.set_xy(jj, (c[0] + dx, c[1] + dy))
+            if mx != it['_max']:
+                tb.set_num(jj, 'MaxAmount', mx)
+    plan.messages.append(msg('info', 'inv_shape_what', n=len(cells), src=_label(sb.c), dst=_label(tb.c),
+                             at=f'{to[0] + 1}·{to[1] + 1}'))
     return True
 
 
@@ -1015,6 +1131,125 @@ def _repair(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
     return True
 
 
+def _repair_all(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
+    """Every damaged or half-installed technology of one grid back to working order."""
+    cid = str(params.get('inv'))
+    if cid not in ie.cont:
+        raise LookupError(cid)
+    bx = ie.box(cid)
+    ie.totals_before = ie.totals({bx})
+    k, n = ie.k, 0
+    for j, (_b, p) in enumerate(bx.items):
+        if _type(p, k) != 'Technology':
+            continue
+        dmg = p.get(k.s('DamageFactor'), 0) > 0
+        part = not p.get(k.s('FullyInstalled'), True)
+        if dmg:
+            bx.items[j][0] = _set(bx.items[j][0], k('DamageFactor'), b'0.0')
+            p[k.s('DamageFactor')] = 0.0
+        if part:
+            bx.items[j][0] = _set(bx.items[j][0], k('FullyInstalled'), b'true')
+            p[k.s('FullyInstalled')] = True
+        if dmg or part:
+            n += 1
+            bx.touched = True
+    if not n:
+        plan.messages.append(msg('block', 'inv_repairall_none', inv=_label(bx.c)))
+        return False
+    plan.messages.append(msg('info', 'inv_repairall_what', file=fname, n=n, inv=_label(bx.c)))
+    return True
+
+
+def _recharge(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
+    """Every chargeable technology of one grid filled up, the way the game's recharge leaves it."""
+    from .ships import _rechargeable
+    cid = str(params.get('inv'))
+    if cid not in ie.cont:
+        raise LookupError(cid)
+    bx = ie.box(cid)
+    ie.totals_before = ie.totals({bx})
+    k, n = ie.k, 0
+    for j, (_b, p) in enumerate(bx.items):
+        if _rechargeable(p, k):
+            mx = p[k.s('MaxAmount')]
+            key = (p[k.s('Id')], _type(p, k))
+            ie.totals_delta[key] = ie.totals_delta.get(key, 0) + mx - p[k.s('Amount')]
+            bx.items[j][0] = _set(bx.items[j][0], k('Amount'), str(mx).encode())
+            p[k.s('Amount')] = mx
+            n += 1
+            bx.touched = True
+    if not n:
+        plan.messages.append(msg('block', 'inv_recharge_none', inv=_label(bx.c)))
+        return False
+    plan.messages.append(msg('info', 'inv_recharge_what', file=fname, n=n, inv=_label(bx.c)))
+    return True
+
+
+# grids the game lets the player enlarge, and the largest size seen in the game (user's saves, 29/nov/2026)
+GRID_MAX = {'suit': (10, 12), 'suittech': (10, 6), 'mttech': (10, 6)}
+
+
+def plan_grid(folder: SaveFolder, slot: int, cid: str, mode: str, files: list[SaveFile] | None = None) -> Plan:
+    """mode 'unlock': every cell inside the current size usable; 'expand': the largest size (multi-tools of class S)."""
+    from .pathedit import PathEdit
+    from .savefile import file_names
+    plan = Plan('inv_' + mode, folder.path, staged=files is not None)
+    files = files if files is not None else load_slot(folder, slot)
+    _common_checks(plan, files, check_game=not plan.staged)
+    if mode not in ('unlock', 'expand'):
+        raise LookupError(mode)
+    c0 = next((c for c in containers(files[0], tech=True) if c['id'] == cid), None)
+    if c0 is None or (mode == 'expand' and c0['kind'] not in GRID_MAX) or c0['kind'] in ('shiptech', 'ship', 'freighter', 'freightertech'):
+        plan.messages.append(msg('block', 'inv_grid_kind'))
+        return plan
+    if c0.get('blocked'):
+        plan.messages.append(msg('block', c0['blocked']))
+        return plan
+
+    def state(f):
+        c = next((c for c in containers(f, tech=True) if c['id'] == cid), None)
+        return None if c is None else (c['w'], c['h'], len(c['valid']))
+    kept = manual_only(plan, files, lambda f: state(f) != state(files[0]))
+    if kept is not None:
+        files = kept
+    label = _label(c0)
+    opened = 0
+    for f in files:
+        k = f.keys
+        c = next(c for c in containers(f, tech=True) if c['id'] == cid)
+        inv = c['inv']
+        w, h = c['w'], c['h']
+        W, H = (w, h) if mode == 'unlock' else GRID_MAX[c['kind']]
+        if mode == 'expand' and c['kind'] == 'mttech':
+            cls = (inv.get(k.s('Class')) or {}).get(k.s('InventoryClass'))
+            if cls != 'S':
+                plan.messages.append(msg('block', 'inv_expand_class', cls=cls or '—'))
+                return plan
+        if w > W or h > H:
+            plan.messages.append(msg('block', 'fr_grid_bigger'))
+            return plan
+        if (w, h) == (W, H) and len(c['valid']) == W * H:
+            continue
+        pe = PathEdit(f)
+        paths = [c['path']] + ([c['mirror']] if c.get('mirror') else [])
+        for path in paths:
+            if (w, h) != (W, H):
+                pe.set(k.psd + path + [k('Width')], W)
+                pe.set(k.psd + path + [k('Height')], H)
+            pe.set(k.psd + path + [k('ValidSlotIndices')], [{k.s('X'): x, k.s('Y'): y} for y in range(H) for x in range(W)])
+        n = W * H - len(c['valid'])
+        opened = max(opened, n)
+        fc = FileChange(f.file_index, f, pe.result())
+        fc.json = pe.patched_json()
+        plan.changes.append(fc)
+        plan.messages.append(msg('info', 'inv_grid_what', file=file_names(f.file_index)[0], n=n, inv=label, w=W, h=H))
+    if not plan.changes:
+        plan.messages.append(msg('block', 'inv_grid_nothing', inv=label))
+    else:
+        plan.summary = msg('info', 'chg_inv_' + mode, n=opened, inv=label)
+    return plan
+
+
 # ------------------------------------------------------------------- adding new items -------
 # Which items an inventory accepts, following the game's own rules:
 #   storage / cargo / exosuit general: substances and products only (no installed technology);
@@ -1055,6 +1290,8 @@ def accepts(c: dict, rid: str) -> str | None:
         return 'inv_add_unknown'
     kind = it['k']
     if c['kind'] not in TECH_KINDS:
+        if kind in ('substance', 'product') and corvette_refuses(c, rid):
+            return 'inv_corvette_only'
         return None if kind in ('substance', 'product') else 'inv_add_not_cargo'
     if c['kind'] in GRID_TECH:
         cats, prefix = GRID_TECH[c['kind']]
@@ -1148,7 +1385,7 @@ def _add(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
     why = accepts(c, rid)
     lab = {'item': rid, 'inv': _label(c), 'at': f'{cell[0] + 1}·{cell[1] + 1}'}
     if why:
-        plan.messages.append(msg('block', why, **lab))
+        plan.messages.append(msg('block', why, **lab, **({'n': 1} if why == 'inv_corvette_only' else {})))
         return False
     bx = ie.box(cid)
     if cell not in c['valid']:
@@ -1243,7 +1480,7 @@ def _arrange(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
 
 ACTIONS = {'arrange': _arrange, 'move': _move, 'sort': _sort, 'gather': _gather, 'gather_id': _gather_id, 'rename': _rename, 'move_many': _move_many,
            'split': _split, 'fill': _fill, 'dup': _dup, 'delete': _delete, 'delete_many': _delete_many, 'add': _add,
-           'repair': _repair}
+           'repair': _repair, 'repair_all': _repair_all, 'recharge': _recharge, 'move_shape': _move_shape}
 
 
 def plan_inventory(folder: SaveFolder, slot: int, action: str, params: dict | None = None,
@@ -1305,12 +1542,18 @@ def plan_inventory(folder: SaveFolder, slot: int, action: str, params: dict | No
                            n=last['p']['units'])
     elif action == 'arrange':
         plan.summary = msg('info', 'chg_inv_arrange', inv=_label(byid[ids[0]]), n=len(params.get('moves') or []))
+    elif action == 'move_shape':
+        plan.summary = msg('info', 'chg_inv_move_shape', src=_label(byid[ids[0]]), dst=_label(byid[ids[1]] if len(ids) > 1 else byid[ids[0]]),
+                           n=len(params.get('cells') or []))
     elif action == 'move_many':
         plan.summary = msg('info', 'chg_inv_move_many', src=_label(byid[ids[0]]), dst=_label(byid[ids[1]]),
                            n=len(params.get('cells') or []))
     elif action == 'delete_many':
         last = next(m for m in reversed(plan.messages) if m['code'] == 'inv_delmany_what')
         plan.summary = msg('info', 'chg_inv_delete_many', count=last['p']['count'], n_inv=len(last['p']['invs']))
+    elif action in ('repair_all', 'recharge'):
+        last = next(m for m in reversed(plan.messages) if m['code'].endswith('_what'))
+        plan.summary = msg('info', 'chg_inv_' + action, inv=_label(byid[ids[0]]), n=last['p']['n'])
     elif action in ('split', 'fill', 'dup', 'delete', 'add', 'repair'):
         last = next(m for m in reversed(plan.messages) if m['code'].startswith('inv_') and m['code'].endswith('_what'))
         code = 'chg_inv_uninstall' if last['code'] == 'inv_uninstall_what' else 'chg_inv_' + action

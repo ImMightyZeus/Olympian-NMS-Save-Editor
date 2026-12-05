@@ -440,10 +440,12 @@ label.chk input{width:auto;flex:none;margin:0}
 .shiphead .shipttl{display:flex;flex-direction:column;gap:2px}
 .shiphead .shipline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .tile.open .shiphead{margin-top:18px}
-/* adjacency: every cell of a group gets a frame of the group's colour; a supercharged cell keeps a gold ring
+/* adjacency: every cell of a group gets a frame of the group's colour, thicker on the group's outer edges; a supercharged cell keeps a gold ring
    inside that frame, so both can be seen (as in the game) */
 .igrid .c.adj{border-color:var(--adj);background-image:linear-gradient(color-mix(in srgb,var(--adj) 16%,transparent),color-mix(in srgb,var(--adj) 16%,transparent))}
 .igrid .c.adj::after{content:'';position:absolute;inset:0;border:1px solid var(--adj);border-radius:5px;pointer-events:none;z-index:2}
+.igrid .c.adj.at::after{border-top-width:3px}.igrid .c.adj.ar::after{border-right-width:3px}
+.igrid .c.adj.ab::after{border-bottom-width:3px}.igrid .c.adj.al::after{border-left-width:3px}
 .igrid .c.adj.sc{box-shadow:none}
 .igrid .c.adj.sc::before{content:'';position:absolute;inset:2px;border:2px solid #ffb43c;border-radius:3px;box-shadow:0 0 6px rgba(255,180,60,.7);pointer-events:none;z-index:2}
 .about{border-top:1px solid var(--line,#2a3446);padding-top:10px;margin-top:6px}
@@ -557,3 +559,149 @@ nav button.active{background:linear-gradient(90deg,rgba(242,163,58,.18),rgba(242
 .invq{display:flex;gap:8px;align-items:center} .invq input{flex:1;min-width:0} .invq .btn{flex:none;white-space:nowrap}
 .shipsel{gap:10px;align-items:center;margin:4px 0 10px;flex-wrap:wrap}
 @media (max-width:640px){.invq{flex-wrap:wrap} .invq input{flex-basis:100%}}
+/* carguero */
+.frtabs{display:flex;flex-wrap:wrap;gap:8px;margin:6px 0 14px}
+.frtab{display:flex;align-items:center;gap:8px;padding:8px 12px;border:1px solid var(--line);border-radius:10px;background:var(--panel);color:inherit;cursor:pointer;font:inherit}
+.frtab:hover{border-color:var(--accent)} .frtab.active{border-color:var(--accent);background:#1e1a12}
+.frti{width:28px;height:28px;object-fit:contain} .frn{font-size:.75rem;padding:0 6px;border-radius:8px;background:#1b2338}
+.frhero{display:flex;gap:16px;align-items:center} .frhero h2{margin:0 0 4px} .frbig{width:84px;height:84px;object-fit:contain}
+.frsi{width:18px;height:18px;object-fit:contain;vertical-align:-4px}
+.frlist{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px}
+.frg,.frx{display:flex;flex-direction:column;gap:8px;margin:0} .frx{margin-bottom:12px}
+.frgh{display:flex;gap:10px;align-items:center} .frgh .ovi{width:40px;height:40px}
+.frstats{display:flex;flex-wrap:wrap;gap:6px} .frst{font-size:.8rem;padding:2px 8px;border:1px solid var(--line);border-radius:8px}
+.frbar{height:7px;border-radius:4px;background:#1b2338;overflow:hidden} .frbar i{display:block;height:100%;background:linear-gradient(90deg,var(--accent2),var(--accent))}
+@media (max-width:640px){.frlist{grid-template-columns:1fr}.frhero{flex-direction:column;align-items:flex-start}}
+.plat .frtab{min-width:230px;justify-content:center;font-size:1.05rem;padding:10px 16px}
+.welcome{min-height:calc(100vh - 140px);display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;gap:6px;
+  position:relative;padding:20px 0 30px}
+.welcome::before{content:"";position:absolute;inset:-40px -60px;z-index:-1;pointer-events:none;
+  background:radial-gradient(2px 2px at 12% 22%,#fff8 50%,transparent 51%),radial-gradient(1.5px 1.5px at 78% 14%,#fff7 50%,transparent 51%),
+  radial-gradient(1.5px 1.5px at 30% 78%,#fff6 50%,transparent 51%),radial-gradient(2px 2px at 88% 66%,#fff7 50%,transparent 51%),
+  radial-gradient(1px 1px at 55% 35%,#fff9 50%,transparent 51%),radial-gradient(1px 1px at 8% 60%,#fff8 50%,transparent 51%),
+  radial-gradient(600px 300px at 50% 20%,rgba(242,163,58,.10),transparent 70%)}
+.wlogo{width:150px;height:150px;border-radius:28px;padding:5px;background:conic-gradient(from 210deg,#f2a33a,#5fb3ff,#3ecf8e,#f2a33a);
+  box-shadow:0 0 60px rgba(242,163,58,.35),0 0 120px rgba(95,179,255,.15);animation:wglow 6s ease-in-out infinite}
+.wlogo img{width:100%;height:100%;border-radius:23px;display:block;object-fit:cover;background:#0b0f17}
+@keyframes wglow{50%{box-shadow:0 0 80px rgba(242,163,58,.5),0 0 160px rgba(95,179,255,.25)}}
+.wtitle{font-size:2.8rem;margin:18px 0 0;letter-spacing:.22em;background:linear-gradient(90deg,#ffd89a,#f2a33a 45%,#ffe7c2);-webkit-background-clip:text;background-clip:text;color:transparent}
+.wsub{margin:0;color:var(--muted);letter-spacing:.35em;text-transform:uppercase;font-size:.85rem}
+.wask{font-size:1.15rem;margin:26px 0 18px;max-width:640px}
+.platpick{display:grid;grid-template-columns:repeat(2,minmax(280px,400px));gap:22px;margin:4px 0 18px}
+.platcard{all:unset;box-sizing:border-box;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:12px;padding:26px 24px 22px;
+  border-radius:14px;border:1px solid rgba(160,190,230,.18);background:linear-gradient(180deg,rgba(24,32,51,.95),rgba(13,18,30,.95));
+  position:relative;overflow:hidden;transition:transform .18s,box-shadow .18s,border-color .18s;text-align:center}
+.platcard::after{content:"";position:absolute;inset:auto -30% -60% -30%;height:120%;pointer-events:none;opacity:.35;transition:opacity .18s}
+.platcard.steam::after{background:radial-gradient(closest-side,rgba(95,179,255,.35),transparent)}
+.platcard.xbox::after{background:radial-gradient(closest-side,rgba(62,207,142,.33),transparent)}
+.platcard:hover,.platcard:focus-visible{transform:translateY(-4px)}
+.platcard.steam:hover,.platcard.steam:focus-visible{border-color:#5fb3ff;box-shadow:0 14px 40px rgba(95,179,255,.22)}
+.platcard.xbox:hover,.platcard.xbox:focus-visible{border-color:#3ecf8e;box-shadow:0 14px 40px rgba(62,207,142,.22)}
+.platcard:hover::after{opacity:.6}
+.platart svg{width:130px;height:98px;display:block;filter:drop-shadow(0 6px 18px rgba(0,0,0,.5))}
+.plattx{display:flex;flex-direction:column;gap:5px;align-items:center;position:relative;z-index:1}
+.platname{font-family:Bahnschrift,"Segoe UI",system-ui,sans-serif;font-size:1.55rem;letter-spacing:.06em;text-transform:uppercase}
+.platn{font-size:.8rem;padding:2px 10px;border-radius:99px;background:#1b2338;border:1px solid var(--line)}
+.platlast{margin-top:6px}
+.platgo{position:relative;z-index:1;margin-top:6px;padding:9px 22px;border-radius:8px;font-weight:600;letter-spacing:.06em}
+.platcard.steam .platgo{background:linear-gradient(90deg,#2d6fb3,#5fb3ff);color:#06101c}
+.platcard.xbox .platgo{background:linear-gradient(90deg,#1f9a62,#3ecf8e);color:#04140c}
+@media (max-width:760px){.platpick{grid-template-columns:1fr}.wtitle{font-size:2rem}}
+
+.warnbtn{color:#ffb020;border-color:#b8741a;background:rgba(255,160,0,.12)}
+.warnbtn:hover:not([disabled]){border-color:#ffb020;background:rgba(255,160,0,.22)}
+.gtools{gap:6px}
+/* carguero 0.11.0: aspecto de juego */
+.frlist.wide{grid-template-columns:repeat(auto-fill,minmax(420px,1fr))}
+.frgh{display:flex;align-items:center;gap:10px} .frgname{flex:1}
+.frship{width:64px;height:44px;object-fit:contain} .frshipbox{margin-left:auto;display:grid;place-items:center;min-width:64px}
+.frshipbox .shipicon{width:64px;height:44px}
+.frsheet{display:flex;flex-direction:column;gap:5px}
+.frsb{display:grid;grid-template-columns:minmax(120px,1.2fr) auto minmax(80px,1fr);gap:8px;align-items:center;font-size:.85rem}
+.frsb>b{text-align:right;font-variant-numeric:tabular-nums}
+.frsb .frbar{height:8px} .frsb.good .frbar i{background:linear-gradient(90deg,#1f9e5a,#2ecc71)}
+.frsb.quirk .frbar i{background:linear-gradient(90deg,#7a3fd1,#b07cff)} .frsb.off{opacity:.55}
+.frsb img{width:18px;height:18px;vertical-align:middle}
+.frringbox{margin-left:auto} .frring{width:44px;height:44px;display:block}
+.frevs{display:flex;flex-wrap:wrap;gap:4px}
+.frev{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:.75rem;border:1px solid var(--line)}
+.frev.ok{color:#2ecc71;border-color:#1f6b3e} .frev.bad{color:#ff1f3d;border-color:#7a1424} .frev.wait{color:var(--muted)}
+.frpilot.empty{opacity:.6} .frpops{gap:6px;flex-wrap:wrap} .frpops select{max-width:190px}
+.frstate{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;font-size:1.2rem;border:2px solid var(--line)}
+.frstate.green{color:#2ecc71;border-color:#2c5a34} .frstate.orange{color:var(--accent);border-color:#6b4a1c} .frstate.gray{color:var(--muted)}
+.frref.working .frstate{animation:frspin 3s linear infinite} @keyframes frspin{to{transform:rotate(360deg)}}
+.frrefrow{display:flex;align-items:center;gap:12px} .frarrow{font-size:1.3rem;color:var(--muted)}
+.fritems{display:flex;gap:6px;flex-wrap:wrap;margin-top:3px}
+.fritem{position:relative;width:46px;height:46px;border-radius:6px;background:#1b2338;border:1px solid #2a3552;display:grid;place-items:center;overflow:hidden}
+.fritem img{width:40px;height:40px} .fritem .qty{position:absolute;right:2px;bottom:0;font-size:.62rem;color:#fff;text-shadow:0 0 3px #000}
+.frstore select{max-width:260px}
+/* reputación: el título del juego a la vista */
+.repban .reptitle{margin-left:auto;margin-right:6px;color:#f2c14e;font-weight:600;font-size:.9em;text-shadow:0 1px 2px #000;white-space:nowrap}
+.repban.f-petbattler{--fc:rgba(170,110,230,.32)}
+/* medallas como en el juego */
+.jcat{margin-bottom:12px} .jhead{display:flex;align-items:center;gap:10px;margin-bottom:6px}
+.jhead .jico{width:34px;height:34px} .jhead h3{margin:0}
+.medals{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:10px 16px}
+.medal{display:flex;gap:12px;align-items:center;padding:6px 4px;border-top:1px solid rgba(255,255,255,.05)}
+.mring{position:relative;width:92px;height:92px;flex:none}
+.mring .mico{position:absolute;left:50%;top:50%;width:46px;height:46px;transform:translate(-50%,-50%);filter:sepia(1) saturate(4) hue-rotate(5deg) brightness(.95);opacity:.85}
+.medal.done .mring .mico{filter:sepia(1) saturate(6) hue-rotate(5deg) brightness(1.1) drop-shadow(0 0 6px rgba(242,193,78,.6));opacity:1}
+.mstar{position:absolute;transform:translate(-50%,-50%);font-size:15px;line-height:1;color:#4b5263;text-shadow:0 0 1px #000}
+.mstar.on{color:#f2c14e;text-shadow:0 0 5px rgba(242,193,78,.7)}
+.mtx{display:flex;flex-direction:column;gap:1px;min-width:0}
+.mtitle{font-size:1rem} .mtotal{font-size:.85rem}
+.mlevel{color:#f2c14e;font-weight:600} .mprog{color:var(--muted);font-size:.82rem}
+/* asesor de asentamientos con plan (pasado de la copia aparte) */
+.setplan{margin-top:14px}
+.planlist{margin:6px 0 8px 18px;padding:0;display:flex;flex-direction:column;gap:8px}
+.planlist li{list-style:none;margin-left:-18px}
+.planlist .clsbadge.mini{display:inline-block;width:16px;height:20px;vertical-align:middle}
+.setplan .good{color:var(--ok,#4cc38a)}.setplan .bad{color:var(--danger,#e5534b)}
+/* asentamientos: listo para recoger y enseñar el tipo de un lote */
+.readyp h2{margin-top:0} .readyl{margin:4px 0 6px 18px;padding:0} .readyl li{margin:3px 0} .readyl.soon{opacity:.8}
+.lot.teach{cursor:pointer} .lot.teach:hover,.lot.teach:focus{outline:2px solid var(--accent);outline-offset:1px}
+
+/* auto-ordenar: estadísticas en recuadros y reparto de supercargadas */
+.ptiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin:.6em 0}
+.ptile{position:relative;padding:14px 10px 18px;border:1px solid var(--line);border-radius:8px;background:var(--panel2,#1b2030);color:var(--text);cursor:pointer;font-weight:600;text-align:center;line-height:1.25}
+.ptile:hover{border-color:#5aa0ff}
+.ptile .pok{display:none;position:absolute;bottom:2px;right:5px;font-size:1.2em;color:#3ecf8e;text-shadow:0 0 6px rgba(62,207,142,.9);line-height:1}
+.ptile.on{background:#1f4f86;border-color:#5aa0ff;color:#fff}
+.ptile.on .pok{display:block}
+.ptile.off{opacity:.45}
+.ptile.off:hover{opacity:.8}
+.splitbox{margin:.4em 0 .2em}
+.splitbox input[type=range]{width:100%;margin:.4em 0}
+.splitv{display:flex;justify-content:space-between;gap:10px;font-size:.92em}
+@media (max-width:560px){.ptiles{grid-template-columns:repeat(2,1fr)}}
+
+/* carguero: ficha en dos columnas, salas como cuadrícula de íconos */
+.frcols{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px;align-items:start}
+.frcols>div>.card{margin-bottom:16px}
+.frrooms{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:10px}
+.frroom{display:flex;flex-direction:column;align-items:center;gap:4px;padding:8px 6px;border:1px solid var(--line);border-radius:8px;text-align:center;font-size:.86em;line-height:1.2;color:var(--text);text-decoration:none}
+.frroom.link:hover{border-color:#5aa0ff}
+.frri{position:relative;width:56px;height:56px}
+.frri img{width:56px;height:56px;object-fit:contain}
+.frri .qty{position:absolute;right:-4px;bottom:-2px;font-size:.85em;background:rgba(0,0,0,.65);padding:0 4px;border-radius:4px}
+@media (max-width:1100px){.frcols{grid-template-columns:1fr}}
+
+/* incursiones en 3 columnas; cada fragata: ícono de especialidad + número */
+.frxgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
+.frxgrid .card{margin:0}
+.frfgs{display:flex;flex-wrap:wrap;gap:6px;margin-top:4px}
+.frfg{display:inline-flex;align-items:center;gap:4px;padding:2px 6px 2px 2px;border:1px solid var(--line);border-radius:6px;font-size:.9em}
+.frfg .frsi{width:22px;height:22px}
+.frfg.warn{border-color:#e0a030}.frfg.red{border-color:#ff1f3d}
+@media (max-width:1200px){.frxgrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:700px){.frxgrid{grid-template-columns:1fr}}
+
+/* asentamientos: la decisión pendiente con sus opciones */
+.jcase{margin:.5em 0;padding:.5em .6em;border:1px solid var(--line);border-radius:8px;background:rgba(0,0,0,.15)}
+.jopts{margin:.4em 0 0;padding-left:1.1em}
+.jopts li{margin:.25em 0}
+.jopts li.best>b{color:#6fdc8c}
+.jmany summary{cursor:pointer;margin:.4em 0}
+/* class badge of an upgrade module (same colours as the tooltip) */
+.igrid .c .tcls{position:absolute;top:1px;left:3px;font-size:.6em;font-weight:800;line-height:1;color:var(--gt,#cfd6e4);text-shadow:0 0 3px #000,0 0 3px #000;pointer-events:none;z-index:3}
+.tcls.clsC{--gt:#5fd38a}.tcls.clsB{--gt:#5fb3ff}.tcls.clsA{--gt:#c08cff}.tcls.clsS{--gt:#f2c94c}.tcls.clsX{--gt:#ff5c8a}

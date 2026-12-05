@@ -14,13 +14,13 @@ import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from .core import autosort, gamedata, hgfile, imported, inventories, jsonedit, jsonview, missions, ops, overview, safety, seedlog, settlements, ships
+from .core import autosort, freighter, gamedata, hgfile, imported, inventories, jsonedit, jsonview, missions, ops, overview, safety, seedlog, settlements, ships
 from .core.lock import Lock
 from .core.coords import Address, galaxies, GLYPHS
 from .core.savefile import SaveFolder, default_roots, files_of_slot, file_names
 from .core.session import Session
 
-VERSION = '0.10.0'
+VERSION = '0.11.0-preview8'
 WEB = Path(__file__).resolve().parent / 'web'
 PLAN_TTL = 15 * 60
 
@@ -139,6 +139,10 @@ class App:
     def folder(self) -> SaveFolder:
         if self.workspace:
             return SaveFolder(imported.folder_of(settings_path().parent, self.workspace))
+        return self.own_folder()
+
+    def own_folder(self) -> SaveFolder:
+        """The player's own Steam save folder, even while an imported or Xbox save is open."""
         p = self.settings.get('folder')
         if not p:
             roots = default_roots()
@@ -318,8 +322,17 @@ class App:
             lst = [{'index': i, 'model_path': sh[k.s('Resource')][k.s('Filename')]}
                    for i, sh in enumerate(v.psd()[k.s('ShipOwnership')])]
             return {'history': seedlog.history(self.folder().path.name, sess.slot, lst)}
+        if route == '/api/session/freighter':                                  # v0.11.0: freighter section
+            return freighter.describe(self._session().views(), self.settings.get('term_lang') or 'es')
         if route == '/api/session/overview':
             return overview.describe(self._session().views(), self.settings.get('term_lang') or 'es')
+        if route == '/api/settlement/lot_type' and method == 'POST':           # the player names a lot's building
+            t = body.get('type')
+            n = body.get('name')
+            ok = settlements.teach(str(body.get('uid') or ''), int(body.get('lot', -1)), str(t) if t else None, str(n) if n else None)
+            if not ok:
+                raise ValueError('lot_type_invalid')
+            return {'ok': True}
         if route == '/api/session/settlements':                                # phase 5
             sess = self._session()
             base = self.folder().path
@@ -329,8 +342,17 @@ class App:
             return settlements.describe(sess.views(), self.settings.get('term_lang') or 'es', self.text_lang())
         if route == '/api/session/autosort' and method == 'POST':
             v = self._session().views()[0]
-            grid, valid, bsv, cid = autosort.from_save(v, int(body.get('ship', -1)))
-            r = autosort.plan(grid, valid, [str(p) for p in body.get('priorities') or []], bsv)
+            inv = body.get('inv')
+            grid, valid, bsv, cid = autosort.from_save(v, str(inv) if inv else int(body.get('ship', -1)))
+            if body.get('families'):                   # which technologies the grid holds (to choose priorities)
+                fams = autosort.families(grid)
+                names = {b: next((i for i in [grid.cells[xy] for xy in fams[b]] if '#' not in i and not i.startswith('UT_')),
+                                 grid.cells[fams[b][0]]) for b in fams}
+                n = autosort.supercharged_count(grid, valid)
+                return {'inv': cid, 'names': names, 'supercharged': n, 'choices': autosort.split_choices(n)}
+            split = body.get('split')
+            r = autosort.plan(grid, valid, [str(p) for p in body.get('priorities') or []], bsv,
+                              split=int(split) if isinstance(split, (int, float)) and not isinstance(split, bool) else None)
             r['inv'] = cid
             return r
         if route == '/api/session/addable' and method == 'POST':
@@ -358,8 +380,20 @@ class App:
             return self._imported(route, body)
         if route == '/api/session/save_plan' and method == 'POST':
             plan = self._session().save_plan()
+            nat = self._native()
+            if nat and not plan.blocked:                       # an own Xbox save: Save also writes it to Game Pass
+                pre = imported.xbox_preview(settings_path().parent, nat['id'], safety.game_running())
+                for pb in pre['problems']:
+                    plan.messages.append(ops.msg('block', pb))
+                if not pre['problems']:
+                    plan.messages.append(ops.msg('info', 'xbox_native_save', slot=nat['slot']))
             self._keep(plan)
             return plan.public()
+        if route.startswith('/api/xbox'):
+            return self._xbox(route, body)
+        if route == '/api/squadron/pilots':                # the pilots of another save, to bring one into this squadron
+            f = self._pilot_source(body.get('src') or {})
+            return {'pilots': freighter.squadron(freighter._psd(f), self.settings.get('term_lang') or 'es')}
 
         if route == '/api/plan' and method == 'POST':
             return self.plan(body)
@@ -379,7 +413,14 @@ class App:
                     raise ValueError('plan_expired')
                 return self.session.stage(plan)
             if plan.action == 'save':
-                return self._session().save()
+                nat = self._native()
+                report = self._session().save()
+                if nat:
+                    try:
+                        report['xbox'] = imported.export_xbox(settings_path().parent, nat['id'], safety.game_running())
+                    except (OSError, ValueError, PermissionError) as e:
+                        report['xbox_error'] = str(e)          # the working copy keeps the change; Save again retries
+                return report
             report = ops.apply(plan)
             if plan.dest_slot and plan.summary:
                 try:
@@ -422,6 +463,68 @@ class App:
         d['changelog'] = ops.slot_changelog(self.folder().path, self.session.slot)
         d['imported'] = imported.info(settings_path().parent, self.workspace) if self.workspace else None
         return d
+
+    def _native(self) -> dict | None:
+        """The open save is one of the player's own Xbox slots (opened from Start, written back on Save)."""
+        if not self.workspace:
+            return None
+        i = imported.info(settings_path().parent, self.workspace)
+        return i if i.get('native') else None
+
+    def _xbox(self, route: str, body: dict):
+        base = settings_path().parent
+        if route == '/api/xbox':
+            out = []
+            for r in imported.native_roots():
+                try:
+                    out.append({**r, **imported.native_slots(r['root']), 'deleted': imported.xbox_deleted(r['root'])})
+                except Exception as e:  # noqa: BLE001 - one unreadable account must not hide the others
+                    out.append({**r, 'error': str(e)})
+            return {'accounts': out}
+        if route == '/api/xbox/backups':
+            return {'backups': imported.xbox_backups(base, str(body.get('root') or ''))}
+        if route == '/api/xbox/backup':
+            return imported.xbox_backup(base, str(body.get('root') or ''), note='manual')
+        if route == '/api/xbox/slot':
+            if self.session and self.workspace and self.session.dirty:
+                raise PermissionError('session_dirty')
+            if body.get('op') == 'delete':                # like deleting a Steam slot: only with protection on
+                if not (self.applock.enabled or self.settings.get('allow_unprotected')):
+                    raise PermissionError('needs_protection')
+                if self.applock.enabled and not self.applock.code_ok(str(body.get('code') or '')):
+                    raise ValueError('lock_bad_code')
+            if body.get('op') == 'from_steam':            # what is on disk is what goes: unsaved edits first
+                if self.session and self.session.dirty:
+                    raise PermissionError('session_dirty')
+                if body.get('imp'):                       # a save imported from another PC (kept as slot 1)
+                    body = {**body, 'steam_folder': str(imported.folder_of(base, str(body['imp']))), 'src': 1}
+                else:
+                    body = {**body, 'steam_folder': str(self.own_folder().path)}
+            out = imported.xbox_slot_op(base, str(body.get('root') or ''), str(body.get('op') or ''), body,
+                                        safety.game_running())
+            return out                       # an open working copy of that slot is refreshed (or refused) on its next save
+        if route == '/api/xbox/share':                    # a Steam slot packed for Xbox on another PC
+            return imported.share_for_xbox(str(self.own_folder().path), int(body.get('slot') or 0),
+                                           str(body.get('dest') or ''), self.settings.get('ui_lang') or 'es')
+        if route == '/api/xbox/open':
+            if self.session and self.session.dirty:
+                raise PermissionError('session_dirty')
+            i = imported.native_open(base, str(body.get('root') or ''), int(body.get('slot') or 1))
+            self.workspace = i['id']
+            self.session = Session(self.folder(), 1, imported=True, readonly=False)
+            return self._describe()
+        raise LookupError(route)
+
+    def _pilot_source(self, src: dict):
+        """The manual save of another save (own Steam slot, imported save or own Xbox slot), read from disk."""
+        base, kind = settings_path().parent, src.get('kind')
+        if kind == 'steam':
+            return ops.load_slot(self.own_folder(), int(src.get('slot') or 0))[0]
+        if kind == 'imported':
+            return ops.load_slot(SaveFolder(imported.folder_of(base, str(src.get('id') or ''))), 1)[0]
+        if kind == 'xbox':
+            return imported.xbox_slot_files(str(src.get('root') or ''), int(src.get('slot') or 0))[0]
+        raise LookupError('source_missing')
 
     def _imported(self, route: str, body: dict):
         base = settings_path().parent
@@ -474,11 +577,11 @@ class App:
         f = self.folder()
         a = body.get('action')
         p = body.get('params', {})
-        if self.workspace and a in ('copy_slot', 'restore_to', 'delete_slot', 'ship_transfer'):
+        if self.workspace and a in ('copy_slot', 'restore_to', 'delete_slot', 'ship_transfer', 'to_steam'):
             raise PermissionError('import_own_only')      # never mix another player's save with the player's own
         if self.workspace and self.session and self.session.readonly:
             raise PermissionError('import_readonly')
-        if a in ('set_primary', 'travel', 'rename', 'reorder', 'ship', 'inv', 'mis', 'settle', 'json', 'revert'):   # staged
+        if a in ('set_primary', 'travel', 'rename', 'reorder', 'ship', 'inv', 'mis', 'settle', 'json', 'revert', 'fr', 'fl', 'grid'):   # staged
             s = self._session()
             views = s.views()
             if a == 'set_primary':
@@ -501,6 +604,18 @@ class App:
                 plan = settlements.plan_settlement(f, s.slot, str(p['op']), p, files=views)
             elif a == 'json':
                 plan = jsonedit.plan_json_edit(f, s.slot, p, files=views)
+            elif a == 'fr':
+                plan = freighter.plan_freighter(f, s.slot, str(p['op']), p, files=views)
+            elif a == 'fl':
+                if p.get('op') == 'sq_import':
+                    src = self._pilot_source(p.get('src') or {})
+                    pilots = src.psd().get(src.keys.s('SquadronPilots')) or []
+                    i = int(p.get('i', -1))
+                    p = {**p, 'pilot': pilots[i] if 0 <= i < len(pilots) else None,
+                         'pilot_obfuscated': src.keys.obfuscated}
+                plan = freighter.plan_fleet(f, s.slot, str(p['op']), p, files=views)
+            elif a == 'grid':
+                plan = inventories.plan_grid(f, s.slot, str(p['inv']), str(p['op']), files=views)
             elif a == 'inv':
                 p = {**p, 'lang': self.settings.get('term_lang') or 'es'}     # names are sorted in the content language
                 plan = inventories.plan_inventory(f, s.slot, str(p['op']), p, files=views)
@@ -512,6 +627,17 @@ class App:
             plan = ops.plan_restore_to(f, str(p['point']), int(p['dest_slot']))
         elif a == 'delete_slot':
             plan = ops.plan_delete_slot(f, int(p['slot']))
+        elif a == 'to_steam':                           # an Xbox slot or an imported save into a free Steam slot
+            base = settings_path().parent
+            if p.get('kind') == 'xbox':
+                rid, source = imported.native_open(base, str(p.get('root') or ''), int(p.get('slot') or 0))['id'], \
+                    f"Xbox · {int(p.get('slot') or 0)}"
+            else:
+                rid = str(p.get('id') or '')
+                source = imported.info(base, rid).get('label') or rid
+            d = SaveFolder(imported.folder_of(base, rid))
+            plan = ops.plan_to_steam(f, [d.file(n).load() for n in (1, 2) if d.file(n).exists()],
+                                     int(p.get('dest_slot') or 0), source, strip=p.get('kind') != 'xbox')
         elif a == 'ship_transfer':
             s = self._session()
             plan = ships.plan_ship_transfer(f, s.slot, int(p['ship']), [int(x) for x in p.get('dest_slots') or []],
@@ -559,9 +685,10 @@ def make_handler(app: App):
             path, _, query = self.path.partition('?')
             if path == '/api/live' and method == 'GET':
                 return self._live(query)
-            if (path.startswith('/icons/') or path.startswith('/shipicon/') or path.startswith('/uiicon/')) and method == 'GET':
+            if (path.startswith(('/icons/', '/shipicon/', '/uiicon/', '/rankicon/'))) and method == 'GET':
                 data = gamedata.icon(urllib.parse.unquote(path[7:])) if path.startswith('/icons/') \
-                    else gamedata.ui_icon(path[8:]) if path.startswith('/uiicon/') else gamedata.ship_icon(path[10:])
+                    else gamedata.ui_icon(path[8:]) if path.startswith('/uiicon/') \
+                    else gamedata.rank_icon(path[10:]) if path.startswith('/rankicon/') else gamedata.ship_icon(path[10:])
                 if not data:
                     self.send_response(404)
                     self.send_header('Content-Length', '0')

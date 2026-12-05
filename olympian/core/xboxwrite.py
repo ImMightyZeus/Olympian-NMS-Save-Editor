@@ -1,4 +1,4 @@
-"""Xbox / Game Pass (wgs) writing, for the controlled test only. Not wired to the UI.
+"""Xbox / Game Pass (wgs) writing.
 
 What the game does on every save (seen comparing two copies of one wgs folder):
   * new random GUID names for the "data" and "meta" blobs of the container it saves;
@@ -19,10 +19,13 @@ import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import hgfile
+from . import hgfile, safety
 
 FILETIME_EPOCH = 116444736000000000   # 1601 -> 1970, in 100 ns
 DATA_NAMES = ('data', 'meta')
+# containers.index sync states (libNOM.io): an entry state 3 is a deleted container kept so the cloud deletes it too;
+# 5 = created locally; header flag 2 = the index changed locally since the last sync
+DELETED, CREATED, INDEX_MODIFIED = 3, 5, 2
 
 
 def filetime(t: float | None = None) -> int:
@@ -145,6 +148,49 @@ def replace_container(root: Path, name: str, data: bytes, meta: bytes, now: floa
             'added': [blob_name(new['data']), blob_name(new['meta'])]}
 
 
+def delete_container(root: Path, name: str, now: float | None = None) -> str:
+    """Delete one container the way libNOM.io does: its folder goes, its index entry stays marked as deleted
+    (state 3) so the cloud sync removes it instead of downloading it again."""
+    ix = read_index(root / 'containers.index')
+    e = next((x for x in ix.entries if x.name == name and x.state != DELETED), None)
+    if e is None:
+        raise LookupError('xbox_container')
+    t = filetime(now)
+    e.state, e.time, e.size = DELETED, t, 0
+    ix.time, ix.flag = t, INDEX_MODIFIED
+    safety.atomic_write(root / 'containers.index', write_index(ix))
+    shutil.rmtree(root / e.folder, ignore_errors=True)     # after the index: a leftover folder is never read
+    return e.folder
+
+
+def revive_container(root: Path, name: str):
+    """A deleted container back as an empty one (new folder, state 5 "created"), ready for replace_container."""
+    ix = read_index(root / 'containers.index')
+    e = next((x for x in ix.entries if x.name == name and x.state == DELETED), None)
+    if e is None:
+        raise LookupError('xbox_container')
+    e.dir, e.state = uuid.uuid4().bytes_le, CREATED
+    (root / e.folder).mkdir()
+    (root / e.folder / f'container.{e.num}').write_bytes(write_container({}))
+    ix.flag = INDEX_MODIFIED
+    safety.atomic_write(root / 'containers.index', write_index(ix))
+
+
+def create_container(root: Path, name: str):
+    """A container the game never created (e.g. 'Slot3Auto'), as an empty one ready for replace_container: new index
+    entry (state 5 "created", no etag, no second name as in current game versions) and a new random folder, the way
+    libNOM.io creates a slot. The cloud sync uploads it on the next run of the game."""
+    ix = read_index(root / 'containers.index')
+    if any(e.name == name for e in ix.entries):
+        raise ValueError('xbox_container_exists')
+    e = Entry(name, '', '', 0, CREATED, uuid.uuid4().bytes_le, filetime(), 0, 0)
+    (root / e.folder).mkdir()
+    (root / e.folder / 'container.0').write_bytes(write_container({}))
+    ix.entries.append(e)
+    ix.flag = INDEX_MODIFIED
+    safety.atomic_write(root / 'containers.index', write_index(ix))
+
+
 def pack_save(raw: bytes, meta: bytes, playtime_delta: int = 0) -> tuple[bytes, bytes]:
     """(data, meta) for a container from decompressed save JSON and the previous 360-byte meta."""
     data = hgfile.compress(raw)
@@ -162,6 +208,8 @@ def clean_copy(src: Path, dst: Path):
     dst.mkdir(parents=True, exist_ok=True)
     shutil.copy2(src / 'containers.index', dst / 'containers.index')
     for e in ix.entries:
+        if e.state == DELETED:
+            continue
         (dst / e.folder).mkdir(exist_ok=True)
         c = f'container.{e.num}'
         shutil.copy2(src / e.folder / c, dst / e.folder / c)

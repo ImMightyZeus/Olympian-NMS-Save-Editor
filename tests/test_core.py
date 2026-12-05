@@ -612,6 +612,23 @@ def test_recharge_uses_game_data(folder):
             assert x == o                                   # non-chargeable (incl. 0 and -1) untouched
 
 
+def test_recharge_includes_hazard_layers():
+    """Cold, heat, toxic, radiation and underwater layers are refilled by hand in the game although the game data
+    does not mark them chargeable; other non-chargeable modules with a stored amount stay out."""
+    from olympian.core.ships import _rechargeable
+
+    class K:
+        s = staticmethod(lambda n: n)
+
+    def it(iid, amount, mx):
+        return {'Id': iid, 'Amount': amount, 'MaxAmount': mx, 'Type': {'InventoryType': 'Technology'}}
+    for iid in ('^UP_COLD2#51754', '^UP_UNW3#18958', '^UP_HOT1#00001', '^UP_TOX3#00002', '^UP_RAD2#00003'):
+        assert _rechargeable(it(iid, 0, 80), K) and _rechargeable(it(iid, 51, 80), K)
+        assert not _rechargeable(it(iid, 80, 80), K) and not _rechargeable(it(iid, -1, 80), K)
+    for iid in ('^SCOPE', '^UT_SHOT', '^UT_COLD', '^UP_JETX#92500'):
+        assert not _rechargeable(it(iid, 50, 100), K)
+
+
 def test_ship_move_and_swap(folder):
     before, _, k = _ships(folder)
     g = k.s('Inventory_TechOnly')
@@ -966,8 +983,10 @@ def test_inventory_gather_selected_items_into_corvette(folder):
     for cid in srcs:
         for x in C[cid]['inv'][k.s('Slots')]:
             g = INV.item_group(x[k.s('Id')], INV._type(x, k))
-            if g:
+            if g and not INV.corvette_refuses({'kind': 'corvette'}, x[k.s('Id')]):     # it only takes parts
                 found.setdefault(g, set()).add(GD.resolve(x[k.s('Id')]))
+    if not found:
+        pytest.skip('no corvette parts outside the corvette storage in the fixture')
     grp, rids = max(found.items(), key=lambda kv: len(kv[1]))
     pick = sorted(rids, key=INV.value, reverse=True)[:2]          # "only the most valuable ones"
     p = INV.plan_inventory(folder, 1, 'gather', {'inv': 'corvette', 'group': grp, 'from': 'all', 'ids': pick}, files=files)
@@ -1555,7 +1574,9 @@ def test_gamedata_check_icon_set_matches_shipped_zip():
         pytest.skip('no icons.zip')
     ship_types = {'textures/ui/frontend/icons/shiptypes/' + n[len('shiptype~'):-5] + '.dds'
                   for n in shipped if n.startswith('shiptype~')}
-    names = ship_types | {'textures/ui/frontend/icons/shiptypes/sub/type.x.dds', 'textures/ui/frontend/icons/other.dds'}
+    ranks = {'textures/ui/frontend/icons/rank/' + n[len('frontend~icons~rank~'):-5] + '.dds'
+             for n in shipped if n.startswith('frontend~icons~rank~')}
+    names = ship_types | ranks | {'textures/ui/frontend/icons/shiptypes/sub/type.x.dds', 'textures/ui/frontend/icons/other.dds'}
     assert set(gc.icon_jobs(d, names)) == shipped
     assert gc.data_difference(d, d) is None
     changed = dict(d, items={k: v for k, v in list(d['items'].items())[:-1]})
@@ -1724,7 +1745,7 @@ def test_overview_reads_currencies_and_fleet(folder):
     o = OV.describe(ops.load_slot(folder, 1))
     assert isinstance(o['units'], int) and 0 <= o['units'] <= 0xFFFFFFFF
     assert isinstance(o['nanites'], int) and isinstance(o['quicksilver'], int)
-    assert {r['id'] for r in o['reputation']} <= set(OV.REPUTATION)
+    assert {r['id'] for r in o['reputation'] if r['standing']} <= set(OV.REPUTATION)
     assert o['primary_ship'] is None or o['primary_ship']['type'] != 'corvette' or o['corvettes']
     assert all(c['type'] == 'corvette' for c in o['corvettes'])
 
@@ -1755,6 +1776,38 @@ def test_lots_learn_pairs(folder, tmp_path):
         assert offered and all(learned[u][str(i)] == t for u, i, t in offered)
     finally:
         ST2.LOTS_PATH = None
+
+
+def test_teach_lot_with_game_name(folder, tmp_path):
+    """The player picks the building and its exact name in the game; the name shows in the content language."""
+    from olympian.core import settlements as ST2
+    ST2.LOTS_PATH = tmp_path / 'lots.json'
+    try:
+        files = ops.load_slot(folder, 1)
+        uid = ST2.describe(files, 'es', 'es')['settlements'][0]['uid']
+        assert not ST2.teach(uid, 40, 'Settlement_Factory', 'UI_SETTLEMENT_POI_NAME_BAR_4')      # name of another type
+        assert ST2.teach(uid, 40, 'Settlement_Factory', 'UI_SETTLEMENT_POI_NAME_FACT_1')
+        lot = lambda lang: ST2.describe(files, lang, 'es')['settlements'][0]['lots'][40]
+        assert lot('en')['type'] == 'Settlement_Factory' and lot('en')['name'] == 'Ore Extraction Unit'
+        assert lot('es')['name'] == 'Unidad de extracción de minerales'
+        assert ST2.teach(uid, 40, 'Settlement_Factory')                    # type only: the name goes
+        assert lot('en')['name'] is None
+        assert ST2.teach(uid, 40, None) and lot('en')['type'] is None
+    finally:
+        ST2.LOTS_PATH = None
+
+
+def test_pending_decision_shows_requests_and_options(folder):
+    """The pending decision lists the request(s) with their options and each option's effects from the game."""
+    from olympian.core import settlements as ST2
+    d = ST2.describe(ops.load_slot(folder, 1), 'en', 'es')
+    pend = [s['pending'] for s in d['settlements'] if s['pending']]
+    assert pend and all(p['cases'] for p in pend)
+    for p in pend:
+        for c in p['cases']:
+            assert c['title'] and len(c['options']) >= 2 and all(o['text'] for o in c['options'])
+            assert c['best'] is None or 0 <= c['best'] < len(c['options'])
+            assert '%' not in c['question'] and '<' not in c['question']
 
 
 def test_game_sentences_follow_interface_language(folder):
@@ -1952,6 +2005,44 @@ def test_autosort_improves_priority_and_only_moves():
     assert len(set(srcs)) == len(srcs) and len(set(dsts)) == len(dsts)
 
 
+def test_autosort_compacts_a_row_into_a_block():
+    """A row of four shields with the fifth under its end is a local best for one swap at a time; moving two
+    pieces together reaches the 2x2 block plus one (5 links instead of 4)."""
+    from olympian.core import techstats as T, autosort as AS
+    cells = {(0, 0): 'SHIPSHIELD', (1, 0): 'UP_S_SHL4#03140', (2, 0): 'UP_S_SHL4#83251',
+             (3, 0): 'UP_S_SHLX#43713', (3, 1): 'UT_SHIPSHIELD'}
+    valid = {(0, 0), (1, 0), (2, 0), (3, 0), (0, 1), (1, 1), (3, 1)}     # (2, 1) is not a cell of the grid
+    r = AS.plan(T.Grid(cells), valid, [])
+    new = {tuple(map(int, k.split(','))) for k in r['cells']}
+    links = sum((x + 1, y) in new for x, y in new) + sum((x, y + 1) in new for x, y in new)
+    assert links == 5, sorted(new)
+    assert r['after']['score:Ship_Armour_Shield'] > r['before']['score:Ship_Armour_Shield']
+    assert sorted(r['cells'].values()) == sorted(cells.values())
+
+
+def test_autosort_split_of_supercharged_cells():
+    """With two priorities the user shares out the supercharged cells (25-75 %); fewer than 3 cells: automatic."""
+    from olympian.core import techstats as T, autosort as AS
+    assert AS.split_choices(2) == [] and AS.split_choices(3) == [1, 2] and AS.split_choices(4) == [1, 2, 3]
+    assert AS.split_choices(5) == [2, 3]
+    valid = {(x, y) for x in range(10) for y in range(6)}
+    g = T.Grid(KILLER_DRONE, KILLER_SC)
+    groups = {'hyperdrive': ('Ship_Hyperdrive',), 'shield': ('Ship_Armour_Shield',)}
+    for split in (1, 2, 3):
+        r = AS.plan(g, valid, ['hyperdrive', 'shield'], KILLER_CLASS, split=split)
+        new = T.Grid({tuple(map(int, k.split(','))): v for k, v in r['cells'].items()}, KILLER_SC)
+        on = [new._info[xy][0] for xy in KILLER_SC if xy in new._info]
+        got = [sum(b in groups[p] for b in on) for p in ('hyperdrive', 'shield')]
+        assert got == r['split'], (split, got, r['split'])
+        assert r['split'][0] == min(split, sum(1 for i in new._info.values() if i[0] == 'Ship_Hyperdrive'))
+        assert sorted(r['cells'].values()) == sorted(KILLER_DRONE.values())
+    r = AS.plan(g, valid, ['hyperdrive', 'shield'], KILLER_CLASS, split=7)     # not a valid choice: automatic
+    assert r['split'] is None
+    # other grids pick technology families ("fam:<base>"): same split
+    r = AS.plan(g, valid, ['fam:Ship_Hyperdrive', 'fam:Ship_Armour_Shield'], KILLER_CLASS, split=1)
+    assert r['split'] == [1, 3] and r['priorities'] == ['fam:Ship_Hyperdrive', 'fam:Ship_Armour_Shield']
+
+
 def test_inventory_arrange_moves_tech_pieces(folder):
     from olympian.core import inventories as INV
     files = ops.load_slot(folder, 1)
@@ -2140,7 +2231,7 @@ def test_imported_xbox_write_back(folder, tmp_path):
     files = ops.load_slot(folder, 1)
     if len(files) != 2:
         pytest.skip('needs both files of slot 1')
-    wgs = tmp_path / 'wgs' / '000901FAA896C30E_29070100B936489ABCE8B9AF3980429C'
+    wgs = tmp_path / 'wgs' / '0009000000000ABC_0123456789ABCDEF0123456789ABCDEF'
     _fake_wgs(wgs, files)
     raw0 = (wgs / 'containers.index').read_bytes()
     assert X.write_index(X.read_index(wgs / 'containers.index')) == raw0          # index round trip
@@ -2338,3 +2429,591 @@ def test_inventory_delete_selected_in_several_inventories(folder):
     assert _inv_totals(ops.load_slot(folder, 1)) == before - gone
     assert INV.plan_inventory(folder, 1, 'delete_many', {'sel': {'suit': [[40, 40]]}}).blocked
     assert INV.plan_inventory(folder, 1, 'delete_many', {'sel': {'nope': [[0, 0]]}}).blocked
+
+
+def test_freighter_section_reads_the_fleet(folder):
+    """Carguero (v0.11.0, read only): freighter, frigates with the game's trait names, expeditions, squadron,
+    ship storage and specialists, all from the save without changing it."""
+    from olympian.core import freighter as FR
+    files = ops.load_slot(folder, 1)
+    raw = [f.raw for f in files]
+    d = FR.describe(files, 'en')
+    assert [f.raw for f in files] == raw
+    psd = files[0].psd()
+    k = files[0].keys
+    if not psd.get(k.s('CurrentFreighter'), {}).get(k.s('Filename')):
+        assert d['freighter'] is None
+        return
+    f = d['freighter']
+    assert f['kind'] in ('standard', 'capital', 'pirate') and f['inv']['cargo']['w'] > 0
+    rev = {v: a for a, v in mapping().items()}
+    assert len(d['archive']) == len(psd.get(rev['ArchivedShipOwnership'] if k.obfuscated else 'ArchivedShipOwnership') or [])
+    for g in d['frigates']:
+        assert set(g['stats']) == set(FR.FRIGATE_STATS)
+        if GD.load() and (GD.load().get('fleet') or {}).get('traits'):
+            assert all(t['name'] and t['name'] != t['id'] for t in g['traits'] if t['id'] in GD.load()['fleet']['traits'])
+    for e in d['expeditions']:
+        assert all(0 <= i < len(d['frigates']) for i in e['frigates'])
+    assert [s['role'] for s in d['staff']] == [r for r, _ in FR.STAFF if r in {s['role'] for s in d['staff']}]
+
+
+def test_freighter_rename_and_cells(folder):
+    """Carguero: renombrar, habilitar celdas y ampliar al máximo, staged and verified like every change."""
+    from olympian.core import freighter as FR
+    s = Session(folder, 1)
+    k = s.views()[0].keys
+    p = FR.plan_freighter(folder, 1, 'rename', {'name': 'Olympian Test Hauler'}, files=s.views())
+    assert not p.blocked, p.messages
+    s.stage(p)
+    assert all(v.psd()[k.s('PlayerFreighterName')] == 'Olympian Test Hauler' for v in s.views())
+    assert FR.plan_freighter(folder, 1, 'rename', {'name': 'Olympian Test Hauler'}, files=s.views()).blocked
+    assert FR.plan_freighter(folder, 1, 'rename', {'name': 'x' * 60}, files=s.views()).blocked
+    inv = s.views()[0].psd()[k.s('FreighterInventory')]
+    cls = inv[k.s('Class')][k.s('InventoryClass')]
+    p = FR.plan_freighter(folder, 1, 'expand', {}, files=s.views())
+    if cls != 'S':
+        assert p.blocked
+    elif not p.blocked:
+        s.stage(p)
+        for v in s.views():
+            for g, (W, H) in FR.F_MAX.items():
+                i = v.psd()[k.s(g)]
+                assert (i[k.s('Width')], i[k.s('Height')]) == (W, H) and len(i[k.s('ValidSlotIndices')]) == W * H
+        assert FR.plan_freighter(folder, 1, 'unlock', {}, files=s.views()).blocked     # nothing left to open
+    before = [(it[k.s('Id')], it[k.s('Amount')], it[k.s('Index')]) for it in inv[k.s('Slots')]]
+    after = s.views()[0].psd()[k.s('FreighterInventory')][k.s('Slots')]
+    assert [(it[k.s('Id')], it[k.s('Amount')], it[k.s('Index')]) for it in after] == before     # contents untouched
+    assert all(v['ok'] for v in s.save()['verified'])
+
+
+def test_freighter_unlock_and_expand_from_a_smaller_grid(folder):
+    """A freighter with fewer cells (as bought in the game): 🔓 opens the cells of its grid, ⤢ grows it to 10×12 and
+    10×6 like buying every storage augmentation; items keep their cells."""
+    from olympian.core import freighter as FR
+    from olympian.core.ops import FileChange, Plan
+    from olympian.core.pathedit import PathEdit
+    s = Session(folder, 1)
+    k = s.views()[0].keys
+    shrink = Plan('test_shrink', folder.path, staged=True)
+    for v in s.views():
+        pe = PathEdit(v)
+        inv = v.psd()[k.s('FreighterInventory')]
+        used = {(c[k.s('Index')][k.s('X')], c[k.s('Index')][k.s('Y')]) for c in inv[k.s('Slots')]}
+        if max((y for _x, y in used), default=0) > 9:
+            pytest.skip('fixture freighter uses the last rows')
+        pe.set(k.psd + [k('FreighterInventory'), k('Height')], 10)
+        pe.set(k.psd + [k('FreighterInventory'), k('ValidSlotIndices')],
+               [{k.s('X'): x, k.s('Y'): y} for y in range(10) for x in range(10) if (x, y) in used or y < 8])
+        fc = FileChange(v.file_index, v, pe.result())
+        fc.json = pe.patched_json()
+        shrink.changes.append(fc)
+    s.stage(shrink)
+    p = FR.plan_freighter(folder, 1, 'unlock', {}, files=s.views())
+    assert not p.blocked, p.messages
+    s.stage(p)
+    inv = s.views()[0].psd()[k.s('FreighterInventory')]
+    assert (inv[k.s('Width')], inv[k.s('Height')], len(inv[k.s('ValidSlotIndices')])) == (10, 10, 100)
+    p = FR.plan_freighter(folder, 1, 'expand', {}, files=s.views())
+    assert not p.blocked, p.messages
+    assert p.summary['p']['opened'] == 20
+    s.stage(p)
+    inv = s.views()[0].psd()[k.s('FreighterInventory')]
+    assert (inv[k.s('Width')], inv[k.s('Height')], len(inv[k.s('ValidSlotIndices')])) == (10, 12, 120)
+    assert inv[k.s('ValidSlotIndices')] == [{k.s('X'): x, k.s('Y'): y} for y in range(12) for x in range(10)]
+    # the fixture's freighter was already 10×12: growing it back gives the original bytes, nothing else moved
+    assert all(s.work[f.file_index] == f.raw for f in s.orig)
+
+
+def test_xbox_native_open_edit_save_and_refresh(folder, tmp_path, monkeypatch):
+    """Xbox / Game Pass native (v0.11.0): the player's Game Pass slots are found, opened through a working copy,
+    saved back into the wgs folder (whole-folder backup, read back), and refreshed when the game saves again."""
+    from olympian.core import imported as I, freighter as FR
+    files = ops.load_slot(folder, 1)
+    if len(files) != 2:
+        pytest.skip('needs both files of slot 1')
+    wgs = tmp_path / 'wgs'
+    acc = wgs / '0009000000000ABC_0123456789ABCDEF0123456789ABCDEF'
+    _fake_wgs(acc, files)
+    monkeypatch.setenv('OLYMPIAN_XBOX_ROOTS', str(wgs))
+    base = tmp_path / 'appdata'
+    base.mkdir()
+    roots = I.native_roots()
+    assert [r['account'] for r in roots] == ['0009000000000ABC']
+    assert [d['slot'] for d in I.native_slots(roots[0]['root'])['slots']] == [1]
+    with pytest.raises(LookupError):
+        I.native_open(base, str(tmp_path), 1)                       # only folders the app found itself
+    i = I.native_open(base, roots[0]['root'], 1)
+    assert i['native'] and I.listing(base) == []                    # own saves are not "imported"
+    assert I.native_open(base, roots[0]['root'], 1)['id'] == i['id']   # nothing changed: same working copy
+    d = I.folder_of(base, i['id'])
+    s = Session(SaveFolder(d), 1, imported=True)
+    p = FR.plan_freighter(SaveFolder(d), 1, 'rename', {'name': 'Olympian Xbox'}, files=s.views())
+    assert not p.blocked, p.messages
+    s.stage(p)
+    assert all(v['ok'] for v in s.save()['verified'])
+    rep = I.export_xbox(base, i['id'], False)
+    assert sorted(rep['written']) == ['Slot1Auto', 'Slot1Manual'] and Path(rep['backup']).is_dir()
+    src = I.Source(str(wgs))
+    try:
+        for _fi, raw, _m in src.raws(1):
+            assert b'Olympian Xbox' in raw
+    finally:
+        src.close()
+    assert I.native_open(base, roots[0]['root'], 1)['id'] == i['id']   # the copy still matches Game Pass
+    # the game saves again: the copy is refreshed and the previous one kept
+    from olympian.core import xboxwrite as X
+    ix = X.read_index(acc / 'containers.index')
+    e = next(x for x in ix.entries if x.name == 'Slot1Manual')
+    data, meta = I._xbox_files(acc)[1]['Manual']
+    X.replace_container(acc, 'Slot1Manual', data, meta)
+    with pytest.raises(PermissionError):
+        I.export_xbox(base, i['id'], False)                         # never over a newer game save
+    i2 = I.native_open(base, roots[0]['root'], 1)
+    assert i2['id'] == i['id'] and i2.get('refreshed') and any((d / '_before_refresh').iterdir())
+    assert not I.xbox_preview(base, i['id'], False)['problems']
+
+
+def test_procgen_matches_what_the_game_showed():
+    """Seeded products and the squadron pilot sheet, checked against the game on 29/nov/2026 (user's captures):
+    two treasures (name, rarity, age, value) and a Vy'keen pilot of rank S."""
+    from olympian.core import procgen as P
+    if not (GD.load() or {}).get('procproducts'):
+        pytest.skip('game data without procedural products')
+    a = P.product('^PROC_LOOT#01839', 'en')
+    assert (a['name'], a['rarity'], a['age'], a['value']) == ('Trunk of Electrified Gems', 'common', 333, 204974)
+    assert a['desc'].startswith('Approximately 333 years old.')
+    b = P.product('^PROC_LOOT#57191', 'en')
+    assert (b['name'], b['rarity'], b['age'], b['value']) == ('Starry Potions', 'rare', 2985, 2039901)
+    assert P.product('^PROC_LOOT', 'en') is None and P.product('^NOT_A_PROC#12', 'en') is None
+    s = P.pilot_sheet('0x1A462B5CA7388D66', 3, 'en')
+    assert [(x['text'], x['grade']['text']) for x in s['skills']] == [('Intelligence', 'Excellent'), ('Reaction Speed', 'Outstanding')]
+    assert (s['virtue']['text'], s['virtue']['grade']['text']) == ('Teamwork', 'Outstanding')
+    assert (s['quirk']['text'], s['quirk']['grade']['text']) == ('Disease Resistance', 'Outstanding')
+    assert s['kills'] == 241 and s['ship_note'] == 'History of piracy'
+
+
+def test_freighter_squadron_and_storage(folder):
+    """Escuadrón (trasladar, copiar, despedir) y almacén de naves (guardar con o sin la carga, sacar), each staged
+    and verified; storing follows the game: first free place, cargo lost or moved, primary moves on."""
+    from olympian.core import freighter as FR
+    files = ops.load_slot(folder, 1)
+    k = files[0].keys
+    if not k.obfuscated:
+        pytest.skip('old save format')
+
+    def after(pl):
+        assert not pl.blocked, pl.messages
+        return FR.plain(pl.changes[0].json)['BaseContext']['PlayerStateData']
+    psd = FR.plain(files[0].json)['BaseContext']['PlayerStateData']
+    pilots = psd.get('SquadronPilots') or []
+    full = [i for i, p in enumerate(pilots) if (p.get('NPCResource') or {}).get('Filename')]
+    if len(full) >= 2:
+        a, b = full[0], full[1]
+        d = after(FR.plan_fleet(folder, 1, 'sq_swap', {'i': a, 'to': b}, files=ops.load_slot(folder, 1)))
+        assert d['SquadronPilots'][a] == pilots[b] and d['SquadronPilots'][b] == pilots[a]
+        d = after(FR.plan_fleet(folder, 1, 'sq_copy', {'i': a, 'to': b}, files=ops.load_slot(folder, 1)))
+        assert d['SquadronPilots'][b] == pilots[a]
+        d = after(FR.plan_fleet(folder, 1, 'sq_dismiss', {'i': a}, files=ops.load_slot(folder, 1)))
+        assert d['SquadronPilots'][a]['NPCResource']['Filename'] == '' and d['SquadronPilots'][b] == pilots[b]
+    assert FR.plan_fleet(folder, 1, 'sq_swap', {'i': 0, 'to': 0}, files=ops.load_slot(folder, 1)).blocked
+    ships = psd['ShipOwnership']
+    fn = lambda s: (s.get('Resource') or {}).get('Filename') or ''
+    cand = [i for i, s in enumerate(ships) if fn(s) and ops.ship_type(fn(s)) != 'corvette'
+            and not any(b.get('BaseType', {}).get('PersistentBaseTypes') == 'PlayerShipBase' and b.get('UserData') == i
+                        for b in psd.get('PersistentPlayerBases') or [])]
+    arch = psd.get('ArchivedShipOwnership') or []
+    free = [j for j, x in enumerate(arch) if not fn(x.get('Ownership'))]
+    if len(cand) < 2 or not free:
+        return
+    s = cand[0]
+    d = after(FR.plan_fleet(folder, 1, 'ar_store', {'ship': s}, files=ops.load_slot(folder, 1)))
+    e = d['ArchivedShipOwnership'][free[0]]
+    assert e['ArchivedName'] == ships[s]['Name'] and e['Ownership']['Inventory']['Slots'] == []
+    assert e['Ownership']['Inventory_TechOnly'] == ships[s]['Inventory_TechOnly'] and fn(d['ShipOwnership'][s]) == ''
+    if psd.get('PrimaryShip') == s:
+        assert d['PrimaryShip'] != s and fn(d['ShipOwnership'][d['PrimaryShip']])
+    used = [j for j, x in enumerate(arch) if fn(x.get('Ownership'))]
+    if used:
+        j = used[0]
+        d = after(FR.plan_fleet(folder, 1, 'ar_take', {'i': j}, files=ops.load_slot(folder, 1)))
+        slot = next(i for i, x in enumerate(ships) if not fn(x))
+        assert fn(d['ShipOwnership'][slot]) == fn(arch[j]['Ownership']) and d['ShipOwnership'][slot]['Name'] == arch[j]['ArchivedName']
+        assert len(d['ArchivedShipOwnership']) == len(arch) and not fn(d['ArchivedShipOwnership'][-1]['Ownership'])
+        assert d['ArchivedShipOwnership'][j:-1] == arch[j + 1:]
+
+
+def test_freighter_refiners_and_extractor_are_read_without_changes(folder):
+    from olympian.core import freighter as FR
+    files = ops.load_slot(folder, 1)
+    raw = [f.raw for f in files]
+    d = FR.describe(files, 'en')
+    assert [f.raw for f in files] == raw
+    for r in d['refiners']:
+        assert r['state'] in ('idle', 'working', 'done')
+        assert (r['state'] == 'working') == bool(r['input'])
+    if d['extractor']:
+        assert all(not x['id'].startswith('MAINT_') for x in d['extractor']['items'])
+
+
+def test_inventory_grid_tools_and_shape_moves(folder):
+    """Reparar todo / recargar en cuadrículas de tecnología, y mover varios conservando la forma."""
+    from olympian.core import inventories as I
+    files = ops.load_slot(folder, 1)
+    d = I.describe(files, 'en')
+    for c in d['containers']:
+        if c['kind'] in ('suittech', 'freightertech') and not c.get('blocked'):
+            p = I.plan_inventory(folder, 1, 'recharge', {'inv': c['id']}, files=ops.load_slot(folder, 1))
+            assert p.blocked or p.changes                             # verified totals inside the plan
+    box = next((c for c in d['containers'] if c['kind'] in ('freighter', 'suit') and len(c['items']) >= 2), None)
+    if not box:
+        return
+    valid = {tuple(v) for v in box['valid']}
+    taken = {(it[0], it[1]) for it in box['items']}
+    a, b = sorted(taken, key=lambda c: (c[1], c[0]))[:2]
+    cells = [list(a), list(b)]
+    for to in sorted(valid, key=lambda c: (c[1], c[0])):
+        dx, dy = to[0] - a[0], to[1] - a[1]
+        tgt = [(a[0] + dx, a[1] + dy), (b[0] + dx, b[1] + dy)]
+        ok = all(t in valid and (t not in taken or t in (a, b)) for t in tgt) and (dx or dy)
+        p = I.plan_inventory(folder, 1, 'move_shape', {'src': box['id'], 'dst': box['id'], 'cells': cells,
+                                                         'anchor': list(a), 'to': list(to)}, files=ops.load_slot(folder, 1))
+        assert p.blocked != bool(ok), (to, p.messages)
+        if ok:
+            from olympian.core import freighter as FR
+            inv = FR.plain(p.changes[0].json)['BaseContext']['PlayerStateData'][
+                'FreighterInventory' if box['kind'] == 'freighter' else 'Inventory']
+            at = {(x['Index']['X'], x['Index']['Y']) for x in inv['Slots']}
+            assert set(tgt) <= at and len(at) == len(taken)
+            break
+
+
+def test_overview_lists_every_faction_with_its_title(folder):
+    from olympian.core import overview
+    if not (GD.load() or {}).get('journey', {}).get('categories'):
+        pytest.skip('no journey data')
+    o = overview.describe(ops.load_slot(folder, 1), 'en')
+    ids = [r['id'] for r in o['reputation']]
+    for want in ('PB_BOSS_WINS', 'BUI_STANDING', 'PIRATE_STAND', 'TRA_STANDING'):
+        assert want in ids
+    assert all(r['title'] and r['icon'] for r in o['reputation'])
+    for c in o['journey']:
+        for m in c['medals']:
+            assert 0 <= m['level'] <= m['max'] and m['icon']
+
+
+def _wgs_two_slots(wgs: Path, files) -> Path:
+    """A Game Pass account folder with slots 1 and 2 (slot 2 differs by one leading space) made from Steam files."""
+    import struct
+    import uuid
+    from olympian.core import xboxwrite as X
+    from olympian.core.imported import STEAM_HEADER, XBOX_META
+    acc = wgs / '0009000000000ABC_0123456789ABCDEF0123456789ABCDEF'
+    acc.mkdir(parents=True)
+    ix = X.Index(14, 'HelloGames.NoMansSky_bs190hzg1sesy!NoMansSky', X.filetime(), 3, str(uuid.uuid4()), 0x10000000)
+    for slot, mark in ((1, b''), (2, b' ')):
+        for f, kind in zip(files, ('Auto', 'Manual')):
+            dd = uuid.uuid4()
+            (acc / dd.hex.upper()).mkdir()
+            g = {kk: uuid.uuid4().bytes_le for kk in X.DATA_NAMES}
+            data = hgfile.compress(mark + f.raw)
+            meta = bytearray(f.meta.raw[STEAM_HEADER:STEAM_HEADER + XBOX_META])
+            struct.pack_into('<I', meta, 0x10, len(mark + f.raw))      # a readable save: size matches the data
+            (acc / dd.hex.upper() / X.blob_name(g['data'])).write_bytes(data)
+            (acc / dd.hex.upper() / X.blob_name(g['meta'])).write_bytes(meta)
+            (acc / dd.hex.upper() / 'container.1').write_bytes(X.write_container(g))
+            ix.entries.append(X.Entry(f'Slot{slot}{kind}', '', '"0x8DF0000000000001"', 1, 1, dd.bytes_le, X.filetime(), 0,
+                                      len(data) + len(meta)))
+    (acc / 'containers.index').write_bytes(X.write_index(ix))
+    return acc
+
+
+def test_xbox_slot_copy_and_restore(folder, tmp_path, monkeypatch):
+    """Inicio, Xbox: copiar un slot sobre otro y restaurarlo desde un respaldo (backup first, read back)."""
+    from olympian.core import imported as I
+    files = ops.load_slot(folder, 1)
+    if len(files) != 2:
+        pytest.skip('needs both files of slot 1')
+    wgs = tmp_path / 'wgs'
+    acc = _wgs_two_slots(wgs, files)
+    monkeypatch.setenv('OLYMPIAN_XBOX_ROOTS', str(wgs))
+    base = tmp_path / 'appdata'
+    base.mkdir()
+    root = I.native_roots()[0]['root']
+    before = I._xbox_files(acc)
+    assert before[1] != before[2]
+    with pytest.raises(PermissionError):
+        I.xbox_slot_op(base, root, 'copy', {'src': 1, 'dst': 2}, True)          # never with the game open
+    r = I.xbox_slot_op(base, root, 'copy', {'src': 1, 'dst': 2}, False)
+    assert sorted(r['written']) == ['Slot2Auto', 'Slot2Manual']
+    now = I._xbox_files(acc)
+    assert now[2] == before[1] and now[1] == before[1]
+    bk = I.xbox_backups(base, root)
+    assert any(b['id'] == r['backup'] and 2 in b['slots'] for b in bk)
+    I.xbox_slot_op(base, root, 'restore', {'backup': r['backup'], 'slot': 2}, False)
+    assert I._xbox_files(acc)[2] == before[2] and I._xbox_files(acc)[1] == before[1]
+    with pytest.raises(LookupError):
+        I.xbox_slot_op(base, root, 'copy', {'src': 1, 'dst': 3}, False)         # the game never created slot 3
+
+
+def test_freighter_screen_stats_match_the_game():
+    """Freighter screen values against seven in-game screenshots (4 Dec 2026): pieces moved in and out of
+    supercharged cells and groups. No save needed: the inventories are built here."""
+    from olympian.core import freighter
+
+    def inv(cells, sc=(), base=None, valid=0):
+        return {'Slots': [{'Type': {'InventoryType': 'Technology'}, 'Id': '^' + i, 'Index': {'X': x, 'Y': y}}
+                          for (x, y), i in cells.items()],
+                'SpecialSlots': [{'Type': {'InventorySpecialSlotType': 'TechBonus'}, 'Index': {'X': x, 'Y': y}} for x, y in sc],
+                'BaseStatValues': [{'BaseStatID': k, 'Value': v} for k, v in (base or {}).items()],
+                'ValidSlotIndices': [{}] * valid}
+    fixed = {(3, 1): 'F_HYPERDRIVE', (4, 0): 'F_HACCESS3', (4, 1): 'F_HDRIVEBOOST3', (4, 2): 'F_HDRIVEBOOST2',
+             (4, 3): 'F_HACCESS4', (5, 1): 'F_HACCESS2', (5, 3): 'F_HACCESS1', (8, 2): 'F_TELEPORT', (9, 2): 'F_SCANNER'}
+    FUE, SPE, EXP, HD1 = 'UP_FRFUE4#89761', 'UP_FRSPE4#78622', 'UP_FREXP4#61906', 'F_HDRIVEBOOST1'
+    base = {'^FREI_HYPERDRIVE': 64.22895812988281, '^FREI_FLEET': 48.83294677734375}
+    cases = [  # (fuel, speed, explore, hyperdrive C) positions -> (range, warp, fleet) shown in the game
+        (((2, 1), (2, 2), (3, 2), (5, 2)), (3154.2, 0.7, 31.1)),
+        (((1, 1), (2, 2), (3, 2), (5, 2)), (3154.2, 0.7, 31.1)),
+        (((1, 1), (1, 2), (3, 2), (5, 2)), (3154.2, 0.7, 29.4)),
+        (((2, 1), (3, 3), (3, 2), (5, 2)), (3154.2, 0.7, 29.4)),
+        (((2, 1), (2, 4), (3, 2), (5, 2)), (3154.2, 0.7, 28.9)),
+        (((1, 4), (2, 2), (3, 2), (5, 2)), (3154.2, 0.7, 31.1)),
+        (((2, 1), (2, 2), (3, 2), (6, 2)), (3055.7, 0.7, 31.1)),
+    ]
+    for (fu, sp, ex, hd), (rng, warp, fleet) in cases:
+        tech = inv({**fixed, fu: FUE, sp: SPE, ex: EXP, hd: HD1}, [(2, 1), (3, 1), (2, 2), (3, 2)], base)
+        psd = {'FreighterInventory_TechOnly': tech, 'FreighterInventory': inv({}, valid=120)}
+        assert freighter.stats(psd) == {'hyperdrive': rng, 'warp': warp, 'storage': 120, 'fleet': fleet}, (fu, sp, ex, hd)
+
+
+def test_corvette_storage_takes_only_parts(folder):
+    """El archivero de corbetas solo acepta piezas (construcción / personalización): mover, arrastrar y añadir."""
+    from olympian.core import inventories as I, gamedata
+    files = ops.load_slot(folder, 1)
+    d = I.describe(files, 'en')
+    cv = next((c for c in d['containers'] if c['kind'] == 'corvette'), None)
+    if not cv:
+        pytest.skip('no corvette storage in the fixture')
+    free = next(tuple(v) for v in cv['valid'] if tuple(v) not in {(it[0], it[1]) for it in cv['items']})
+    src = next(c for c in d['containers'] if c['kind'] in ('freighter', 'chest', 'suit') and any(
+        it[5] in ('Substance', 'Product') and (gamedata.item(gamedata.resolve(it[2]) or '') or {}).get('cat') not in I.CORVETTE_CATS
+        for it in c['items']))
+    it = next(it for it in src['items'] if it[5] in ('Substance', 'Product')
+              and (gamedata.item(gamedata.resolve(it[2]) or '') or {}).get('cat') not in I.CORVETTE_CATS)
+    for action, params in (('move', {'src': src['id'], 'dst': cv['id'], 'from': [it[0], it[1]], 'to': list(free)}),
+                           ('move_many', {'src': src['id'], 'dst': cv['id'], 'cells': [[it[0], it[1]]]}),
+                           ('move_shape', {'src': src['id'], 'dst': cv['id'], 'cells': [[it[0], it[1]]],
+                                           'anchor': [it[0], it[1]], 'to': list(free)})):
+        p = I.plan_inventory(folder, 1, action, params, files=ops.load_slot(folder, 1))
+        assert p.blocked and any(m['code'] == 'inv_corvette_only' for m in p.messages), (action, p.messages)
+    assert I.accepts({'kind': 'corvette'}, 'FUEL1') == 'inv_corvette_only'
+    assert I.accepts({'kind': 'corvette'}, 'B_WNG_A') is None
+    assert I.accepts({'kind': 'chest'}, 'FUEL1') is None
+
+
+def test_xbox_slot_delete_and_restore(folder, tmp_path, monkeypatch):
+    """Xbox: eliminar un slot (como libNOM.io: carpetas fuera, entradas marcadas como borradas) y devolverlo."""
+    from olympian.core import imported as I, xboxwrite as X
+    files = ops.load_slot(folder, 1)
+    if len(files) != 2:
+        pytest.skip('needs both files of slot 1')
+    wgs = tmp_path / 'wgs'
+    acc = _wgs_two_slots(wgs, files)
+    monkeypatch.setenv('OLYMPIAN_XBOX_ROOTS', str(wgs))
+    base = tmp_path / 'appdata'
+    base.mkdir()
+    root = I.native_roots()[0]['root']
+    before = I._xbox_files(acc)
+    gone = [e.folder for e in X.read_index(acc / 'containers.index').entries if e.name.startswith('Slot2')]
+    with pytest.raises(PermissionError):
+        I.xbox_slot_op(base, root, 'delete', {'slot': 2}, True)                 # never with the game open
+    r = I.xbox_slot_op(base, root, 'delete', {'slot': 2}, False)
+    assert sorted(r['deleted']) == ['Slot2Auto', 'Slot2Manual']
+    ix = X.read_index(acc / 'containers.index')
+    assert {e.name: e.state for e in ix.entries} == {'Slot1Auto': 1, 'Slot1Manual': 1, 'Slot2Auto': 3, 'Slot2Manual': 3}
+    assert ix.flag == X.INDEX_MODIFIED and not any((acc / g).exists() for g in gone)
+    assert I._xbox_files(acc) == {1: before[1]} and I.xbox_deleted(root) == [2]
+    assert [d['slot'] for d in I.native_slots(root)['slots']] == [1]
+    with pytest.raises(LookupError):
+        I.xbox_slot_op(base, root, 'delete', {'slot': 2}, False)                # nothing left to delete
+    with pytest.raises(LookupError):
+        I.xbox_slot_op(base, root, 'copy', {'src': 1, 'dst': 2}, False)         # a deleted slot is not written over
+    I.xbox_backup(base, root)                                                     # a backup skips deleted entries
+    I.xbox_slot_op(base, root, 'restore', {'backup': r['backup'], 'slot': 2}, False)
+    assert I._xbox_files(acc) == before and I.xbox_deleted(root) == []
+    assert {e.name: e.state for e in X.read_index(acc / 'containers.index').entries}['Slot2Manual'] == X.CREATED
+
+
+def test_game_running_sees_game_pass(monkeypatch):
+    """The Game Pass build runs as NMS.exe too (the Xbox exe studied for Planet Coords is NMS.exe), so the
+    tasklist image-name check that needs no administrator rights covers both builds."""
+    import subprocess as sp
+    import sys as _sys
+    from olympian.core import safety as SA
+    out = {'text': ''}
+    monkeypatch.setattr(_sys, 'platform', 'win32')
+    monkeypatch.setattr(sp, 'run', lambda *a, **kw: sp.CompletedProcess(a, 0, out['text'], ''))
+    out['text'] = 'NMS.exe                      18244 Console                    1  6,512,340 K\r\n'
+    assert SA.game_running() is True
+    out['text'] = 'INFO: No tasks are running which match the specified criteria.\r\n'
+    assert SA.game_running() is False
+
+
+def test_export_to_free_steam_slot(folder, tmp_path):
+    """Una partida importada a un slot de Steam libre: automático y manual, manifiesto de cada archivo; nunca encima."""
+    from olympian.core import imported as I
+    base = tmp_path / 'appdata'
+    base.mkdir()
+    src_dir = tmp_path / 'other'
+    shutil.copytree(folder.path, src_dir)
+    i = I.do_import(base, str(src_dir), 1, 'Otra', readonly=True)
+    d = SaveFolder(I.folder_of(base, i['id']))
+    srcs = [d.file(n).load() for n in (1, 2) if d.file(n).exists()]
+    taken = ops.plan_to_steam(folder, srcs, 1, 'Otra')
+    assert taken.blocked and any(m['code'] == 'to_steam_not_free' for m in taken.messages)
+    free = next(n for n in range(1, 16) if not any(folder.file(fi).exists() for fi in files_of_slot(n)))
+    plan = ops.plan_to_steam(folder, srcs, free, 'Otra')
+    assert not plan.blocked and plan.dest_slot == free
+    rep = ops.apply(plan)
+    assert all(v['ok'] for v in rep['verified']) and len(rep['written']) == 4
+    got = {f.file_index: f for f in ops.load_slot(folder, free)}
+    auto, manual = files_of_slot(free)
+    by = {f.file_index: f for f in srcs}
+    assert got[auto].raw == by.get(1, by.get(2)).raw and got[manual].raw == by.get(2, by.get(1)).raw
+    assert got[manual].meta.name == by.get(2, by.get(1)).meta.name
+    again = ops.plan_to_steam(folder, srcs, free, 'Otra')                      # now it is taken
+    assert again.blocked
+
+
+def test_squadron_import_pilot(folder):
+    """Escuadrón: un piloto de otra partida, copiado tal como el juego lo guardó, en el lugar elegido."""
+    import copy
+    from olympian.core import freighter
+    files = ops.load_slot(folder, 1)
+    src = ops.load_slot(folder, 2 if folder.file(3).exists() else 1)[0]
+    k = src.keys
+    pilots = src.psd().get(k.s('SquadronPilots')) or []
+    full = [j for j, p in enumerate(pilots) if (p.get(k.s('NPCResource')) or {}).get(k.s('Filename'))]
+    if not full:
+        pytest.skip('no pilots in the fixture')
+    pilot = copy.deepcopy(pilots[full[0]])
+    tk = files[0].keys
+    unlocked = files[0].psd().get(tk.s('SquadronUnlockedPilotSlots')) or []
+    to = next((j for j in range(len(unlocked)) if unlocked[j]), 0)
+    params = {'to': to, 'pilot': pilot, 'pilot_obfuscated': k.obfuscated}
+    plan = freighter.plan_fleet(folder, 1, 'sq_import', params, files=files)
+    assert not plan.blocked, plan.messages
+    for c in plan.changes:
+        got = jspan.loads(c.new_raw)[tk.s('BaseContext')][tk.s('PlayerStateData')][tk.s('SquadronPilots')][to]
+        assert jspan.dumps_value(got) == jspan.dumps_value(pilot)
+    for bad, code in (({**params, 'pilot_obfuscated': not k.obfuscated}, 'sq_import_format'),
+                      ({**params, 'pilot': {}}, 'sq_empty'), ({**params, 'to': 99}, 'sq_bad')):
+        p = freighter.plan_fleet(folder, 1, 'sq_import', bad, files=files)
+        assert p.blocked and any(m['code'] == code for m in p.messages), code
+
+
+def test_hazard_and_translator_adjacency_follow_the_base_stat():
+    """BaseStat from the game's technology table: the hazard templates (T_COLDPROT, T_HOTPROT, T_TOX, T_RAD, T_UNW)
+    and PROTECT are Suit_Protection, the translators Suit_AutoTranslator; frames and adjacency go by it."""
+    from olympian.core import techstats as T
+    if not T.rules():
+        pytest.skip('no game data')
+    for i in ('UP_COLD1#1', 'UP_HOT2#1', 'UP_TOX3#1', 'UP_RAD1#1', 'UP_UNW3#1', 'UP_HAZX#1', 'PROTECT', 'UT_RAD'):
+        assert GD.adj_group(i) == 'Suit_Protection' == T.item_stats(i)[0], i
+    assert GD.adj_group('UT_TRANSLATE1') == GD.adj_group('STORY_TRANSLATE') == 'Suit_AutoTranslator'
+    assert GD.adj_group('UP_SNSUIT#1') == 'Suit_Armour_Shield' and GD.adj_group('HDRIVEBOOST1') is None
+    rad = lambda g, xy: g.piece(xy, 'Suit_Protection_Radiation')
+    alone = rad(T.Grid({(0, 0): 'UP_RAD1#11'}), (0, 0))
+    # two radiation upgrades: same kind (+6 %); next to PROTECT: child of it (+5 %); an aeration membrane
+    # (Suit_Underwater) shares the BaseStat but not the parent stat: no bonus
+    assert rad(T.Grid({(0, 0): 'UP_RAD1#11', (1, 0): 'UP_RAD2#7'}), (0, 0)) == pytest.approx(alone * 1.06, rel=1e-6)
+    assert rad(T.Grid({(0, 0): 'UP_RAD1#11', (1, 0): 'PROTECT'}), (0, 0)) == pytest.approx(alone * 1.05, rel=1e-6)
+    assert rad(T.Grid({(0, 0): 'UP_RAD1#11', (1, 0): 'UP_UNW1#3'}), (0, 0)) == pytest.approx(alone, rel=1e-6)
+
+
+def test_inventory_view_gives_adjacency_family_of_installed_tech(folder):
+    from olympian.core import inventories as I
+    d = I.describe(ops.load_slot(folder, 1), 'en')
+    by = {c['id']: c for c in d['containers']}
+    suit = by['suittech']['items']
+    assert all(len(it) == 11 for it in suit)
+    assert all(it[10] == bool(GD.chargeable(it[2])) for it in suit)
+    assert all(it[9] == (None if it[8] else GD.adj_group(it[2])) for it in suit)
+    assert any(it[9] == 'Suit_Protection' for it in suit)
+    assert all(it[9] is None for it in by['suit']['items'])            # stored, not installed: no frame
+
+
+def test_steam_slot_into_a_free_xbox_slot(folder, tmp_path, monkeypatch):
+    """Steam -> Xbox: a Steam slot goes into a slot the game never created (new containers, state 5 "created",
+    random folders) or into a deleted one; never over a live slot; read back the same as on Steam."""
+    from olympian.core import imported as I, xboxwrite as X
+    files = ops.load_slot(folder, 1)
+    if len(files) != 2:
+        pytest.skip('needs both files of slot 1')
+    wgs = tmp_path / 'wgs'
+    acc = _wgs_two_slots(wgs, files)
+    monkeypatch.setenv('OLYMPIAN_XBOX_ROOTS', str(wgs))
+    base = tmp_path / 'appdata'
+    base.mkdir()
+    root = I.native_roots()[0]['root']
+    steam = {'steam_folder': str(folder.path)}
+    with pytest.raises(PermissionError):
+        I.xbox_slot_op(base, root, 'from_steam', {**steam, 'src': 1, 'dst': 2}, False)   # slot 2 has a save
+    with pytest.raises(PermissionError):
+        I.xbox_slot_op(base, root, 'from_steam', {**steam, 'src': 1, 'dst': 3}, True)    # never with the game open
+    r = I.xbox_slot_op(base, root, 'from_steam', {**steam, 'src': 1, 'dst': 3}, False)
+    assert sorted(r['written']) == ['Slot3Auto', 'Slot3Manual'] and r['backup']
+    ix = X.read_index(acc / 'containers.index')
+    new = [e for e in ix.entries if e.name.startswith('Slot3')]
+    assert {e.state for e in new} == {X.CREATED} and all(e.num == 1 and e.etag == '' and e.size for e in new)
+    assert ix.flag == X.INDEX_MODIFIED
+    got = I.xbox_slot_files(root, 3)
+    assert {f.raw for f in got} == {ops.without_bases(f.raw)[0] for f in files}     # without the bases                         # what Steam has, both halves
+    assert {f.meta.name for f in got} == {f.meta.name for f in files}
+    # a deleted slot is free too: it comes back in new folders
+    I.xbox_slot_op(base, root, 'delete', {'slot': 2}, False)
+    I.xbox_slot_op(base, root, 'from_steam', {**steam, 'src': 1, 'dst': 2}, False)
+    assert {e.name: e.state for e in X.read_index(acc / 'containers.index').entries}['Slot2Auto'] == X.CREATED
+    assert {f.raw for f in I.xbox_slot_files(root, 2)} == {ops.without_bases(f.raw)[0] for f in files}
+
+
+def test_steam_save_shared_for_xbox_on_another_pc(folder, tmp_path, monkeypatch):
+    """Steam -> folder -> (other PC) import -> free Xbox slot: the whole trip, with no Xbox account needed on the
+    Steam PC; the folder never goes inside the save folder."""
+    from olympian.core import imported as I, xboxwrite as X
+    files = ops.load_slot(folder, 1)
+    if len(files) != 2:
+        pytest.skip('needs both files of slot 1')
+    out = tmp_path / 'out'
+    out.mkdir()
+    with pytest.raises(PermissionError):
+        I.share_for_xbox(str(folder.path), 1, str(folder.path), 'es')
+    r = I.share_for_xbox(str(folder.path), 1, str(out), 'es')
+    shared = Path(r['folder'])
+    assert (shared / 'LEEME.txt').is_file() and sorted(r['files']) == ['mf_save.hg', 'mf_save2.hg', 'save.hg', 'save2.hg']
+    assert {f.raw for f in ops.load_slot(SaveFolder(shared), 1)} == {f.raw for f in files}
+    # the other PC: import that folder, then write it into a free Xbox slot
+    wgs = tmp_path / 'wgs'
+    acc = _wgs_two_slots(wgs, files)
+    monkeypatch.setenv('OLYMPIAN_XBOX_ROOTS', str(wgs))
+    base = tmp_path / 'appdata'
+    base.mkdir()
+    rid = I.do_import(base, str(shared), 1, 'amigo', readonly=False)['id']
+    root = I.native_roots()[0]['root']
+    I.xbox_slot_op(base, root, 'from_steam', {'steam_folder': str(I.folder_of(base, rid)), 'src': 1, 'dst': 4}, False)
+    assert {f.raw for f in I.xbox_slot_files(root, 4)} == {ops.without_bases(f.raw)[0] for f in files}
+    assert {e.state for e in X.read_index(acc / 'containers.index').entries if e.name.startswith('Slot4')} == {X.CREATED}
+
+
+def test_save_for_another_account_keeps_only_freighter_and_corvettes(folder):
+    """Bases and the owner's settlements go; the freighter base and the corvettes (PlayerShipBase) stay byte for byte."""
+    files = ops.load_slot(folder, 1)
+    f = files[0]
+    k = f.keys
+    raw, nb, ns = ops.without_bases(f.raw)
+    psd = jspan.loads(raw)[k.s('BaseContext')][k.s('PlayerStateData')]
+    types = [str(b[k.s('BaseType')][k.s('PersistentBaseTypes')]) for b in psd[k.s('PersistentPlayerBases')]]
+    before = [str(b[k.s('BaseType')][k.s('PersistentBaseTypes')]) for b in f.psd()[k.s('PersistentPlayerBases')]]
+    assert set(types) <= set(ops.KEEP_BASES) and nb == len(before) - len(types)
+    assert types.count('FreighterBase') == before.count('FreighterBase')
+    assert len(psd[k.s('SettlementStatesV2')]) == len(f.psd()[k.s('SettlementStatesV2')]) - ns
+    assert ops.without_bases(raw)[1:] == (0, 0)                      # nothing left to remove

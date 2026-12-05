@@ -156,7 +156,9 @@ function resultHtml(rep) {
   const ok = (rep.verified || []).length && rep.verified.every(v => v.ok);
   return `${ok ? `<div class="msg ok"><span class="lv">${t('level.ok')}</span><span>${t('result.verified')}</span></div>` : ''}
     <p class="muted">${t('result.backup')}:<br><code>${esc(rep.backup || '')}</code></p>
-    <div class="msg info"><span class="lv">Steam</span><span>${t('result.cloud')}</span></div>`;
+    ${rep.xbox ? `<div class="msg ok"><span class="lv">Xbox</span><span>${t('xbox.written', { n: rep.xbox.written.length })}<br><span class="muted small">${t('xbox.backup')}: <code>${esc(rep.xbox.backup)}</code></span></span></div>`
+      : rep.xbox_error ? `<div class="msg block"><span class="lv">Xbox</span><span>${t('xbox.write_failed', { why: errText({ message: rep.xbox_error }) })}</span></div>`
+      : `<div class="msg info"><span class="lv">Steam</span><span>${t('result.cloud')}</span></div>`}`;
 }
 
 /* Cambios pequeños (mover en la cuadrícula): directo a pendientes, sin ventana; se escriben al Guardar */
@@ -278,6 +280,7 @@ async function showStart() {
         <button class="btn primary" data-act="edit">${t('start.edit')}</button>
         <button class="btn" data-act="backup">${t('start.backup')}</button>
         <button class="btn" data-act="copy">${t('slots.copy')}</button>
+        <button class="btn" data-act="toxbox" title="${esc(rawT('toxbox.tip'))}">${t('toxbox.btn')}</button>
         <button class="btn danger" data-act="delete" ${protectedOk() ? '' : `disabled title="${esc(rawT('start.delete_needs_lock'))}"`}>${t('start.delete')}</button>
       </div></div>`;
   }).join('');
@@ -291,21 +294,135 @@ async function showStart() {
       <td>${fmtDate(p.created)}</td>
       <td><span class="tag ${p.kind === 'point' ? 'new' : ''}">${kind(p)}</span>${p.extra ? `<br><span class="muted small">💾 ${t('points.extra')}</span>` : ''}</td>
       <td class="right"><button class="btn" data-restore="${esc(p.id)}">${t('start.restore_to')}</button></td></tr>`).join('');
+  // Steam and Xbox / Game Pass side by side, with the same weight (v0.11.0)
+  let xb = { accounts: [] };
+  try { xb = await api('/api/xbox', null, { quiet: true }); } catch (e) { /* older server or no access: Steam only */ }
+  S.xbox = xb;
+  const xslots = xb.accounts.reduce((n, a) => n + (a.slots || []).length, 0);
+  const nSteam = S.slots.filter(x => x.files).length;
+  if (!S.platform && nSteam && xslots) {                  // both platforms on this PC: ask which one first
+    platformPick(main, nSteam, xslots, xb);
+    return;
+  }
+  if (!S.platform) S.platform = xslots && !nSteam ? 'xbox' : 'steam';     // only one platform: straight to it
+  const plat = !(nSteam && xslots) ? '' : `<div class="frtabs plat">${[['steam', 'Steam', S.slots.filter(x => x.files).length], ['xbox', 'Xbox / Game Pass', xslots]]
+    .map(([id, label, n]) => `<button class="frtab ${S.platform === id ? 'active' : ''}" data-plat="${id}"><span>${label}</span><b class="frn">${n}</b></button>`).join('')}</div>`;
+  const xcards = xb.accounts.map(a => a.error ? `<div class="card"><p class="msg warn"><span>${esc(a.account)}: ${esc(a.error)}</span></p></div>`
+    : (a.slots || []).map(d => {
+      const f = newest(d) || {}, ships = (f.ships || []).filter(x => x.model).length;
+      return `<div class="card slotcard" data-xroot="${esc(a.root)}" data-xslot="${d.slot}">
+        <div class="row between"><h2>${t('common.slot')} ${d.slot} · ${esc(f.name || t('common.unnamed'))}</h2><span class="tag">Xbox · ${esc(a.account)}</span></div>
+        <div class="kv">
+          ${f.address ? `<span>${t('slots.location')}</span><span>${esc(galLabel(f.galaxy))} · ${t('common.system')} ${f.address.system}${f.summary ? `<br><span class="muted">${esc(f.summary)}</span>` : ''}</span>` : ''}
+          <span>${t('slots.ships')}</span><span>${ships}</span>
+          <span>${t('slots.playtime')}</span><span>${fmtHours(f.playtime)}</span>
+          ${f.freighter ? `<span>${t('slots.freighter')}</span><span>${freighterHtml(f.freighter)}</span>` : ''}
+        </div>
+        <div class="row"><button class="btn primary" data-xedit>${t('start.edit')}</button>
+          <button class="btn" data-xact="copy" title="${esc(rawT('xbox.copy_tip'))}">${t('xbox.copy')}</button>
+          <button class="btn" data-xact="restore" title="${esc(rawT('xbox.restore_tip'))}">${t('xbox.restore')}</button>
+          <button class="btn" data-xact="tosteam" title="${esc(rawT('xbox.tosteam_tip'))}">${t('xbox.tosteam')}</button>
+          <button class="btn danger" data-xact="delete" ${protectedOk() ? '' : `disabled title="${esc(rawT('start.delete_needs_lock'))}"`}>${t('start.delete')}</button></div></div>`;
+    }).join('') + (a.deleted || []).map(n => `<div class="card slotcard" data-xroot="${esc(a.root)}" data-xslot="${n}">
+        <div class="row between"><h2>${t('common.slot')} ${n} · ${t('xbox.deleted')}</h2><span class="tag">Xbox · ${esc(a.account)}</span></div>
+        <div class="row"><button class="btn" data-xact="restore" title="${esc(rawT('xbox.restore_tip'))}">${t('xbox.restore')}</button></div></div>`).join('')).join('');
+  const xhelp = `<p class="help">${t('xbox.help')}</p>`;
   main.innerHTML = `
     ${S.gd && S.gd.up_to_date === false ? `<p class="msg warn"><span>${t('gd.old_help')}</span></p>` : ''}
-    <h1>${t('start.title')}</h1><p class="help">${t('start.help')}</p>
-    <div class="grid">${cards || `<p class="muted">${t('status.no_folder')}</p>`}</div>
-    <h2 style="margin-top:34px">${t('start.backups')}</h2><p class="help">${t('start.backups_help')}</p>
+    <h1>${t('start.title')}</h1>${plat}
+    ${S.platform === 'xbox' ? `${xhelp}<div class="row">${xb.accounts.filter(a => !a.error).map(a => `<button class="btn" data-xbackup="${esc(a.root)}" title="${esc(rawT('xbox.backup_tip'))}">💾 ${t('xbox.backup_now', { a: esc(a.account) })}</button>`).join(' ')}</div>
+      <div class="grid">${xcards || `<p class="muted">${t('xbox.none')}</p>`}</div><p class="muted small">${t('xbox.slots_note')}</p>` : `<p class="help">${t('start.help')}</p>
+    <div class="grid">${cards || `<p class="muted">${t('status.no_folder')}</p>`}</div>`}
+    ${S.platform === 'xbox' ? '' : `<h2 style="margin-top:34px">${t('start.backups')}</h2><p class="help">${t('start.backups_help')}</p>
     <div id="bk-usage"></div>
     ${rows ? `<div class="card tablewrap"><table class="table"><thead><tr>
       <th>${t('start.col_save')}</th><th>${t('common.slot')}</th><th>${t('slots.location')}</th><th>${t('slots.playtime')}</th>
       <th>${t('start.col_date')}</th><th>${t('start.col_kind')}</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
-      : `<p class="muted">${t('points.empty')}</p>`}`;
+      : `<p class="muted">${t('points.empty')}</p>`}`}`;
+  main.querySelectorAll('[data-plat]').forEach(b => b.onclick = () => { S.platform = b.dataset.plat; showStart(); });
+  main.querySelectorAll('[data-xedit]').forEach(b => b.onclick = () => { const c = b.closest('[data-xroot]'); openXbox(c.dataset.xroot, +c.dataset.xslot); });
+  main.querySelectorAll('[data-xact]').forEach(b => b.onclick = () => { const c = b.closest('[data-xroot]'); xboxSlotDialog(c.dataset.xroot, +c.dataset.xslot, b.dataset.xact, xb); });
+  main.querySelectorAll('[data-xbackup]').forEach(b => b.onclick = async () => {
+    let r; try { r = await api('/api/xbox/backup', { root: b.dataset.xbackup }); } catch (e) { return toast(errText(e), true); }
+    toast(rawT('xbox.backup_done', { id: r.id })); });
   main.querySelectorAll('[data-act]').forEach(b => b.onclick = () => startAction(+b.closest('[data-slot]').dataset.slot, b.dataset.act));
   main.querySelectorAll('[data-restore]').forEach(b => b.onclick = () => restoreTo(b.dataset.restore));
-  backupUsage($('#bk-usage'), showStart);
+  if ($('#bk-usage')) backupUsage($('#bk-usage'), showStart);
   main.insertAdjacentHTML('beforeend', `<div id="imp-space"></div>`);
   importedSection($('#imp-space'));
+}
+
+/* Xbox / Game Pass desde Inicio: copiar un slot sobre otro o devolverlo como estaba en un respaldo.
+   Antes de escribir se respalda toda la carpeta de esa cuenta; con el juego abierto no se escribe nada. */
+async function xboxSlotDialog(root, slot, op, xb) {
+  const acct = xb.accounts.find(a => a.root === root) || { slots: [] };
+  if (op === 'tosteam') return toSteamDialog({ kind: 'xbox', root, slot });
+  if (op === 'delete') {
+    const lock = !!(S.state.lock && S.state.lock.enabled);
+    return showModal(t('xbox.delete_title', { n: slot }), `<p>${t('xbox.delete_ask', { n: slot })}</p>
+      <p class="msg warn"><span>${t('xbox.delete_warn')}</span></p><p class="muted small">${t('xbox.write_rules')}</p>
+      ${lock ? `<label class="codeask">🔐 ${t('lock.code_again')}<input id="xd-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="000000"></label>` : ''}`, [
+      { label: t('common.cancel'), onClick: closeModal },
+      { label: t('start.delete'), primary: true, danger: true, onClick: () => xboxSlotRun(root, { op: 'delete', slot, code: lock ? $('#xd-code').value.trim() : '' }) }]);
+  }
+  if (op === 'copy') {
+    const others = acct.slots.filter(d => d.slot !== slot);
+    if (!others.length) return toast(rawT('xbox.copy_none'), true);
+    return showModal(t('xbox.copy_title', { n: slot }), `<p>${t('xbox.copy_ask', { n: slot })}</p>
+      <label>${t('xbox.copy_to')} <select id="xc-dst">${others.map(d => `<option value="${d.slot}">${t('common.slot')} ${d.slot} · ${esc((newest(d) || {}).name || t('common.unnamed'))}</option>`).join('')}</select></label>
+      <p class="msg warn"><span>${t('xbox.copy_warn')}</span></p><p class="muted small">${t('xbox.write_rules')}</p>`, [
+      { label: t('common.cancel'), onClick: closeModal },
+      { label: t('xbox.copy_ok'), primary: true, onClick: () => xboxSlotRun(root, { op: 'copy', src: slot, dst: +$('#xc-dst').value }) }]);
+  }
+  let r; try { r = await api('/api/xbox/backups', { root }); } catch (e) { return toast(errText(e), true); }
+  const list = r.backups.filter(b => b.slots.includes(slot));
+  if (!list.length) return showModal(t('xbox.restore_title', { n: slot }), `<p>${t('xbox.restore_none')}</p>`, [{ label: t('common.close'), primary: true, onClick: closeModal }]);
+  showModal(t('xbox.restore_title', { n: slot }), `<p>${t('xbox.restore_ask', { n: slot })}</p>
+    <label>${t('xbox.restore_from')} <select id="xr-b">${list.map(b => `<option value="${esc(b.id)}">${fmtDate(b.time)}${b.note ? ' · ' + esc(b.note) : ''}</option>`).join('')}</select></label>
+    <p class="msg warn"><span>${t('xbox.restore_warn')}</span></p><p class="muted small">${t('xbox.write_rules')}</p>`, [
+    { label: t('common.cancel'), onClick: closeModal },
+    { label: t('xbox.restore_ok'), primary: true, onClick: () => xboxSlotRun(root, { op: 'restore', backup: $('#xr-b').value, slot }) }]);
+}
+async function xboxSlotRun(root, body) {
+  lockModal();
+  let r; try { r = await api('/api/xbox/slot', { root, ...body }); } catch (e) { closeModal(); return toast(errText(e), true); }
+  closeModal();
+  showModal(t('xbox.slot_done_title'), `<p>${r.deleted ? t('xbox.delete_done', { n: body.slot }) : t('xbox.slot_done', { n: r.written.length })}</p>${r.removed ? `<p>${t('msg.bases_removed', r.removed)}</p>` : ''}<p class="muted small">${t('xbox.slot_done_backup', { id: esc(r.backup) })}</p>`,
+    [{ label: t('common.close'), primary: true, onClick: () => { closeModal(); showStart(); } }]);
+}
+
+/* A Xbox / Game Pass: en esta PC (si hay una cuenta de Xbox con el juego) o como carpeta para llevarla a otra PC,
+   donde se importa y se escribe con «A Xbox…» desde su tarjeta. src: { slot } de Steam o { imp } importada. */
+function toXboxDialog(src, name) {
+  const accts = (S.xbox && S.xbox.accounts || []).filter(a => !a.error);
+  const free = a => Array.from({ length: 15 }, (_, i) => i + 1).filter(n => !(a.slots || []).some(d => d.slot === n));
+  const opts = accts.flatMap(a => free(a).map(n => `<option value="${esc(a.root)}|${n}">${esc(a.account)} · ${t('common.slot')} ${n}${(a.deleted || []).includes(n) ? ' · ' + t('xbox.deleted') : ''}</option>`));
+  if (src.imp && !opts.length) return toast(rawT('toxbox.none'), true);
+  const here = opts.length ? `<h3>${t('toxbox.here')}</h3><label>${t('toxbox.dest')} <select id="tx-dst">${opts.join('')}</select></label>
+    <p class="msg warn"><span>${t('toxbox.warn')}</span></p><p class="msg info"><span>${t('toxbox.no_bases')}</span></p><p class="muted small">${t('xbox.write_rules')}</p>
+    <div class="row"><button class="btn primary" id="tx-write">${t('toxbox.ok')}</button></div>` : '';
+  const away = src.imp ? '' : `<h3>${t('toxbox.away')}</h3><p class="help">${t('toxbox.away_help')}</p>
+    <label>${t('imp.export_dest')}<input id="tx-out" placeholder="E:\\Descargas"></label><p class="muted small">${t('imp.export_note')}</p>
+    <div class="row"><button class="btn" id="tx-share">${t('toxbox.share')}</button></div>`;
+  showModal(t('toxbox.title'), `<p>${t('toxbox.ask', { name: esc(name) })}</p>${here}${away}`, [{ label: t('common.cancel'), onClick: closeModal }], true);
+  if ($('#tx-write')) $('#tx-write').onclick = () => { const [root, n] = $('#tx-dst').value.split('|'); xboxSlotRun(root, { op: 'from_steam', ...src, src: src.slot, dst: +n }); };
+  if ($('#tx-share')) $('#tx-share').onclick = async () => {
+    let r; try { r = await api('/api/xbox/share', { slot: src.slot, dest: $('#tx-out').value }); } catch (e) { return toast(errText(e), true); }
+    closeModal();
+    showModal(t('imp.exported'), `<p>${t('imp.exported_where', { folder: esc(r.folder) })}</p><p class="muted small">${esc(r.files.join(', '))}</p>
+      <p>${t('toxbox.shared_send')}</p>`, [{ label: t('common.close'), primary: true, onClick: closeModal }]);
+  };
+}
+
+/* Una partida de Xbox o importada a un slot de Steam libre (nunca encima de otra partida) */
+function toSteamDialog(src) {
+  const used = new Set((S.slots || []).filter(s => s.files).map(s => s.slot));
+  const free = Array.from({ length: 15 }, (_, i) => i + 1).filter(n => !used.has(n));
+  if (!free.length) return toast(rawT('tosteam.none'), true);
+  showModal(t('tosteam.title'), `<p>${t('tosteam.ask')}</p>
+    <label>${t('tosteam.dest')} <select id="ts-dst">${free.map(n => `<option value="${n}">${t('common.slot')} ${n} · ${t('start.empty_slot')}</option>`).join('')}</select></label>`, [
+    { label: t('common.cancel'), onClick: closeModal },
+    { label: t('common.preview'), primary: true, onClick: () => previewAndApply('to_steam', { ...src, dest_slot: +$('#ts-dst').value }, showStart) }]);
 }
 
 /* ---- other players' saves: a separate space (import, view or edit, export back in the owner's format) ---- */
@@ -331,6 +448,8 @@ async function importedSection(box) {
       <div class="row">
         <button class="btn primary" data-impact="open">${i.readonly ? t('imp.view') : t('imp.edit')}</button>
         <button class="btn" data-impact="export">${t('imp.export')}</button>
+        <button class="btn" data-impact="tosteam" title="${esc(rawT('xbox.tosteam_tip'))}">${t('xbox.tosteam')}</button>
+        <button class="btn" data-impact="toxbox" title="${esc(rawT('toxbox.tip_imp'))}">${t('toxbox.btn')}</button>
         <button class="btn" data-impact="ro">${i.readonly ? t('imp.allow_edit') : t('imp.make_ro')}</button>
         <button class="btn danger" data-impact="remove">${t('imp.remove')}</button>
       </div></div>`;
@@ -341,7 +460,7 @@ async function importedSection(box) {
   $('#imp-add').onclick = importDialog;
   box.querySelectorAll('[data-impact]').forEach(b => b.onclick = () => {
     const id = b.closest('[data-imp]').dataset.imp, it = d.items.find(x => x.id === id);
-    ({ open: () => openImported(id), export: () => exportDialog(it), ro: () => toggleReadonly(it), remove: () => removeImported(it) })[b.dataset.impact]();
+    ({ open: () => openImported(id), export: () => exportDialog(it), tosteam: () => toSteamDialog({ kind: 'imported', id }), toxbox: () => toXboxDialog({ imp: id }, it.label || id), ro: () => toggleReadonly(it), remove: () => removeImported(it) })[b.dataset.impact]();
   });
 }
 function importDialog() {
@@ -375,6 +494,41 @@ async function scanImport() {
     catch (e) { return toast(errText(e), true); }
     closeModal(); toast(t('imp.done')); showStart();
   });
+}
+/* First screen when this PC has saves on both platforms: the app's own welcome, then the choice */
+const PLAT_ART = {
+  steam: `<svg viewBox="0 0 120 90" aria-hidden="true"><defs><linearGradient id="pgS" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7cc4ff"/><stop offset="1" stop-color="#2d6fb3"/></linearGradient></defs>
+    <rect x="12" y="8" width="96" height="58" rx="6" fill="none" stroke="url(#pgS)" stroke-width="4"/><rect x="20" y="16" width="80" height="42" rx="3" fill="url(#pgS)" opacity=".18"/>
+    <path d="M50 66v10M70 66v10M38 80h44" stroke="url(#pgS)" stroke-width="4" stroke-linecap="round"/><circle cx="60" cy="37" r="9" fill="none" stroke="url(#pgS)" stroke-width="3"/><circle cx="60" cy="37" r="3" fill="url(#pgS)"/></svg>`,
+  xbox: `<svg viewBox="0 0 120 90" aria-hidden="true"><defs><linearGradient id="pgX" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#6ff0b0"/><stop offset="1" stop-color="#1f9a62"/></linearGradient></defs>
+    <path d="M30 30c6-8 54-8 60 0l12 30c3 9-6 14-12 8l-10-10H40L30 68c-6 6-15 1-12-8z" fill="none" stroke="url(#pgX)" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M38 40v12M32 46h12" stroke="url(#pgX)" stroke-width="4" stroke-linecap="round"/><circle cx="78" cy="42" r="3.5" fill="url(#pgX)"/><circle cx="86" cy="50" r="3.5" fill="url(#pgX)"/></svg>`,
+};
+function platformPick(main, nSteam, nXbox, xb) {
+  const latest = list => list.map(newest).filter(Boolean).sort((a, b) => (b.mtime || 0) - (a.mtime || 0))[0];
+  const st = latest(S.slots.filter(x => x.files));
+  const xs = latest(xb.accounts.flatMap(a => a.slots || []));
+  const card = (id, label, n, f, note) => `<button class="platcard ${id}" data-pick="${id}">
+      <div class="platart">${PLAT_ART[id]}</div>
+      <div class="plattx"><span class="platname">${label}</span>
+        <span class="platn">${t(n === 1 ? 'plat.count1' : 'plat.count', { n })}</span>
+        ${f ? `<span class="platlast">${t('plat.latest')}: <b>${esc(f.name || t('common.unnamed'))}</b></span>
+          <span class="muted small">${f.galaxy != null ? esc(galLabel(f.galaxy)) + ' · ' : ''}${fmtHours(f.playtime)}${f.mtime ? ' · ' + fmtDate(f.mtime) : ''}</span>` : ''}
+        <span class="muted small">${note}</span></div>
+      <span class="platgo">${t('plat.enter')} →</span></button>`;
+  main.innerHTML = `<section class="welcome">
+      <div class="wlogo"><img src="logo.png" alt="Olympian"></div>
+      <h1 class="wtitle">Olympian</h1><p class="wsub">NMS Save Editor</p>
+      <p class="wask">${t('plat.ask')}</p>
+      <div class="platpick">${card('steam', 'Steam', nSteam, st, t('plat.steam_note'))}${card('xbox', 'Xbox / Game Pass', nXbox, xs, t('plat.xbox_note'))}</div>
+      <p class="muted small">${t('plat.switch')}</p></section>`;
+  main.querySelectorAll('[data-pick]').forEach(b => b.onclick = () => { S.platform = b.dataset.pick; showStart(); });
+}
+async function openXbox(root, slot) {
+  try { S.sess = await api('/api/xbox/open', { root, slot }); } catch (e) { return toast(errText(e), true); }
+  S.order = null; S.travel.galaxy = null; S.view = 'summary';
+  $('#start').hidden = true; $('#editor').hidden = false;
+  renderEditor();
 }
 async function openImported(id) {
   try { S.sess = await api('/api/imported/open', { id }); } catch (e) { return toast(errText(e), true); }
@@ -477,6 +631,7 @@ function slotOptions(exclude) {
 function startAction(slot, act) {
   const s = S.slots.find(x => x.slot === slot);
   if (act === 'edit') return openEditor(slot);
+  if (act === 'toxbox') return toXboxDialog({ slot }, slotName(s));
   if (act === 'backup') {
     showModal(t('start.backup'), `<p>${t('start.backup_help', { slot, name: slotName(s) })}</p>
       <label>${t('slots.point_label')}<input id="f-label" maxlength="60"></label>`, [
@@ -530,8 +685,11 @@ async function reloadSession() { S.sess = await api('/api/session'); S.order = n
 function renderTopbar() {
   const s = S.sess;
   const imp = s.imported;
-  $('#editing-name').textContent = imp ? `📥 ${rawT('imp.badge')}: ${imp.label || slotName(s)}` : `${t('common.slot')} ${s.slot} · ${slotName(s)}`;
-  $('#imp-badge').innerHTML = imp ? `<span class="pill ${imp.readonly ? '' : 'warn'}">${imp.readonly ? '🔒 ' + t('imp.readonly') : t('imp.editing_other')}</span>` : '';
+  const nat = imp && imp.native;
+  $('#editing-name').textContent = nat ? `Xbox · ${t('common.slot')} ${imp.slot} · ${slotName(s)}`
+    : imp ? `📥 ${rawT('imp.badge')}: ${imp.label || slotName(s)}` : `${t('common.slot')} ${s.slot} · ${slotName(s)}`;
+  $('#imp-badge').innerHTML = nat ? `<span class="pill blue" title="${esc(rawT('xbox.badge_tip'))}">Xbox / Game Pass</span>`
+    : imp ? `<span class="pill ${imp.readonly ? '' : 'warn'}">${imp.readonly ? '🔒 ' + t('imp.readonly') : t('imp.editing_other')}</span>` : '';
   $('#btn-home').title = rawT('editor.home_tip'); $('#btn-home').setAttribute('aria-label', rawT('editor.home_tip'));
   const save = $('#btn-save');
   save.textContent = s.dirty ? t('editor.save_n', { n: s.changes.length }) : t('editor.save');
@@ -541,9 +699,12 @@ function renderTopbar() {
   $('#btn-undo').title = rawT('editor.undo') + (s.can_undo && last ? ': ' + rawT('msg.' + last.code, shapeParams(last.p)) : '');
   $('#btn-redo').title = rawT('editor.redo');
   $('#btn-undo').setAttribute('aria-label', rawT('editor.undo')); $('#btn-redo').setAttribute('aria-label', rawT('editor.redo'));
-  const others = S.slots.filter(x => x.files && (imp || x.slot !== s.slot))
+  const xroot = nat && (imp.xbox || {}).root, xacc = xroot && ((S.xbox && S.xbox.accounts) || []).find(a => a.root === xroot);
+  const xothers = xacc ? (xacc.slots || []).filter(d => d.slot !== imp.slot)     // the other slots of the same Xbox account
+    .map(d => `<option value="x${d.slot}">Xbox · ${t('editor.switch_to', { slot: d.slot, name: esc((newest(d) || {}).name || '') })}</option>`).join('') : '';
+  const others = xothers + S.slots.filter(x => x.files && (imp || x.slot !== s.slot))
     .map(x => `<option value="${x.slot}">${t('editor.switch_to', { slot: x.slot, name: esc(slotName(x)) })}</option>`).join('');
-  $('#slot-switch').innerHTML = `<option value="${imp ? 'imp' : s.slot}" selected>${imp ? '📥 ' + esc(imp.label || slotName(s)) : `${t('common.slot')} ${s.slot} · ${esc(slotName(s))}`}</option>${others}
+  $('#slot-switch').innerHTML = `<option value="${imp ? 'imp' : s.slot}" selected>${nat ? `Xbox · ${t('common.slot')} ${imp.slot} · ${esc(slotName(s))}` : imp ? '📥 ' + esc(imp.label || slotName(s)) : `${t('common.slot')} ${s.slot} · ${esc(slotName(s))}`}</option>${others}
     <option value="home">${t('editor.home')}</option>`;
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('active', b.dataset.view === S.view));
 }
@@ -551,7 +712,7 @@ function renderTopbar() {
 function renderEditor() {
   renderTopbar();
   try {
-    ({ summary: viewSummary, travel: viewTravel, ships: viewShips, inventories: viewInventories, missions: viewMissions, settlements: viewSettlements, json: viewJson, settings: viewSettings })[S.view]();
+    ({ summary: viewSummary, travel: viewTravel, ships: viewShips, freighter: viewFreighter, inventories: viewInventories, missions: viewMissions, settlements: viewSettlements, json: viewJson, settings: viewSettings })[S.view]();
   } catch (e) { console.error(e); $('#main').innerHTML = `<p class="msg block"><span>${esc(e.message)}</span></p>`; }
 }
 document.getElementById('nav').addEventListener('click', e => {
@@ -577,10 +738,11 @@ function switchTo(target) {
   if (target === String(cur)) return;
   const go = async () => {
     if (target === 'home') { await api('/api/session/close', {}); S.sess = null; return showStart(); }
+    if (target[0] === 'x') return openXbox(S.sess.imported.xbox.root, +target.slice(1));
     return openEditor(+target);
   };
   if (!S.sess.dirty) return go();
-  const dest = target === 'home' ? t('editor.home') : `${t('common.slot')} ${target}`;
+  const dest = target === 'home' ? t('editor.home') : target[0] === 'x' ? `Xbox · ${t('common.slot')} ${target.slice(1)}` : `${t('common.slot')} ${target}`;
   showModal(t('editor.unsaved_title'), `<p>${t('editor.unsaved_switch', { dest: esc(dest) })}</p>${changesHtml()}`, [
     { label: t('common.cancel'), onClick: closeModal },
     { label: t('editor.discard_go'), danger: true, onClick: async () => { await api('/api/session/discard', {}); closeModal(); go(); } },
@@ -678,31 +840,51 @@ function viewSummary() {
 }
 
 /* -- Viaje -- */
-/* medallas e hitos (página "Trayectoria" del juego): nivel alcanzado en cada estadística, solo lectura */
-function journeyHtml(j) {
+/* medallas e hitos como en la página del viaje del juego: ícono del juego dentro de un anillo de 10 estrellas
+   (5 arriba, 5 abajo; doradas las alcanzadas), nombre del nivel en dorado, total y meta del siguiente nivel */
+function medalStars(level, max) {
+  const n = Math.min(10, Math.max(1, max)), pos = [];
+  for (let i = 0; i < n; i++) {
+    const top = i < Math.ceil(n / 2), k = top ? i : i - Math.ceil(n / 2), cnt = top ? Math.ceil(n / 2) : Math.floor(n / 2);
+    const ang = (top ? 200 : 20) + (cnt > 1 ? k * 140 / (cnt - 1) : 70);   // grados: arco superior e inferior
+    const rad = ang * Math.PI / 180, x = 50 + 46 * Math.cos(rad), y = 50 + 46 * Math.sin(rad);
+    pos.push(`<span class="mstar ${i < level ? 'on' : ''}" style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}%">★</span>`);
+  }
+  return pos.join('');
+}
+function medalHtml(m, ui) {
+  const amt = x => fmtN(m.float ? Math.round(x * 10) / 10 : x);
+  const done = m.level >= m.max;
+  const prog = done ? esc(ui.UI_MAX_RANK || rawT('jr.max'))
+    : esc((ui.UI_JOURNEY_NEXT_RANK_ALT || '%CURRENT%/%TOTAL% %ITEMS%').replace('%CURRENT%', amt(m.value)).replace('%TOTAL%', amt(m.next)).replace('%ITEMS%', m.items || ''));
+  return `<div class="medal${done ? ' done' : ''}" title="${esc(m.guide || m.title)}">
+    <div class="mring">${medalStars(m.level, m.max)}<img class="mico" src="/rankicon/${esc(m.icon)}" alt="" draggable="false" onerror="this.style.visibility='hidden'"></div>
+    <div class="mtx"><b class="mtitle">${esc(m.title)}</b><span class="mtotal">${esc((ui.UI_TOTAL_COUNTER || 'Total: %AMOUNT%').replace('%AMOUNT%', amt(m.value)))}</span>
+      <span class="mlevel">${esc(m.level_name)}</span><span class="mprog">${prog}</span></div></div>`;
+}
+function journeyHtml(j, ui = {}) {
   if (!j || !j.length) return '';
-  const val = m => m.float ? fmtN(Math.round(m.value)) : fmtN(m.value);
-  const cats = j.map(c => `<div class="jcat"><h3>${esc(c.name)}</h3>${c.medals.map(m => {
-    const pct = Math.round(100 * m.level / Math.max(1, m.max)), done = m.level >= m.max;
-    const tip = done ? rawT('jr.max') : rawT('jr.next', { v: fmtN(Math.round(m.next)) });
-    return `<div class="jm${done ? ' done' : ''}" title="${esc(tip)}"><span class="jt">${esc(m.title)}</span><b>${val(m)}</b>
-      <span class="jbar"><i style="width:${Math.max(3, pct)}%"></i></span><span class="jl">${t('jr.level', { n: m.level, max: m.max })} · ${esc(m.level_name)}</span></div>`;
-  }).join('')}</div>`).join('');
-  return `<h2>${t('jr.title')}</h2><p class="muted small">${t('jr.note')}</p><div class="jgrid">${cats}</div>`;
+  const cats = j.map(c => {
+    const top = c.medals.reduce((a, m) => (m.level / Math.max(1, m.max) > a.level / Math.max(1, a.max) ? m : a), c.medals[0]);
+    return `<div class="jcat"><div class="jhead"><img class="jico" src="/rankicon/${esc(c.icon)}" alt="" draggable="false" onerror="this.remove()">
+      <h3>${esc(c.name)} <span class="mlevel">(${esc(top.level_name)})</span></h3></div><div class="medals">${c.medals.map(m => medalHtml(m, ui)).join('')}</div></div>`;
+  }).join('');
+  return `<h2>${t('jr.title')}</h2><p class="muted small">${t('jr.note')}</p>${cats}`;
 }
 
-/* reputación con una facción: el emblema de fondo a la izquierda y, encima, nombre, estatus y
-   [misiones, y los dos siguientes hitos de su página del juego], con todo detallado en el tooltip */
+/* reputación: emblema del juego, nombre, título (a la vista) y el valor; el tooltip lleva las medallas de esa facción */
 function repBanner(r, icon) {
-  const m = r.medals || [], st = m[0], rest = m.slice(1, 4);
+  const m = r.medals || [], st = m[0], rest = m.slice(r.standing ? 1 : 0, 4);
   const val = x => fmtN(x.float ? Math.round(x.value) : x.value);
   const short = x => { const v = x.float ? Math.round(x.value) : x.value;   // [..] corto; el tooltip lleva el valor completo
     return Math.abs(v) >= 100000 ? new Intl.NumberFormat(NUM_LOCALE[S.state && S.state.settings.ui_lang] || 'es-ES', { notation: 'compact', maximumFractionDigits: 1 }).format(v) : fmtN(v); };
-  const tip = [st ? rawT('rep.tip_standing', { v: val(st), lv: st.level, max: st.max, name: st.level_name }) : rawT('ov.rep.' + r.id) + ': ' + fmtN(r.value)]
+  const tip = [r.name || rawT('ov.rep.' + r.id), st ? rawT('rep.tip_standing', { v: val(st), lv: st.level, max: st.max, name: st.level_name }) : fmtN(r.value)]
     .concat(m.slice(1).map(x => `${x.title}: ${val(x)} · ${rawT('jr.level', { n: x.level, max: x.max })} · ${x.level_name}`)).join('\n');
-  return `<div class="repban f-${icon}" title="${esc(tip)}"><span class="repcorner"><img class="repico" src="/uiicon/${icon}" alt="" draggable="false" onerror="this.remove()"></span>
-    <img class="repwm" src="/uiicon/${icon}" alt="" draggable="false" onerror="this.remove()">
-    <span class="repname">${t('ov.rep.' + r.id)}</span>
+  const src = r.icon ? `/rankicon/${esc(r.icon)}` : `/uiicon/${icon}`;
+  return `<div class="repban f-${icon || 'x'}" title="${esc(tip)}"><span class="repcorner"><img class="repico" src="${src}" alt="" draggable="false" onerror="this.remove()"></span>
+    <img class="repwm" src="${src}" alt="" draggable="false" onerror="this.remove()">
+    <span class="repname">${esc(r.name || rawT('ov.rep.' + r.id))}</span>
+    <span class="reptitle">${esc(r.title || '')}</span>
     <span class="repval"><b>${fmtN(r.value)}</b>${rest.length ? `<span class="repx">[${rest.map(short).join(', ')}]</span>` : ''}</span></div>`;
 }
 
@@ -720,12 +902,12 @@ async function overviewCards(row) {
   const raceImg = o.race && RACEICON[o.race.id] ? ui(RACEICON[o.race.id]) : '<span class="ovemo">👤</span>';
   const raceName = o.race ? (o.race.id ? t('ov.race.' + o.race.id) : esc(o.race.raw)) : '—';
   const REP = { TRA_STANDING: 'gek', EXP_STANDING: 'korvax', WAR_STANDING: 'vykeen', BUI_STANDING: 'builder',
-                TGUILD_STAND: 'tradeguild', EGUILD_STAND: 'explorerguild', WGUILD_STAND: 'warriorguild', PIRATE_STAND: 'pirate' };
+                TGUILD_STAND: 'tradeguild', EGUILD_STAND: 'explorerguild', WGUILD_STAND: 'warriorguild', PIRATE_STAND: 'pirate', PB_BOSS_WINS: 'petbattler' };
   const more = $('#ov-more');
   if (more) more.innerHTML = row(raceImg, t('ov.race'), raceName)
     + row(ui('units'), t('ov.units'), num(o.units)) + row(ui('nanites'), t('ov.nanites'), num(o.nanites))
     + row(ui('quicksilver'), t('ov.quicksilver'), num(o.quicksilver))
-    + `<div class="ovsub">${t('ov.reputation')}</div><div class="repbans">${o.reputation.map(r => repBanner(r, REP[r.id])).join('')}</div>`;
+    + `<div class="ovsub">${t('ov.reputation')}</div><div class="repbans">${o.reputation.map(r => repBanner(r, REP[r.id] || '')).join('')}</div>`;
   const shipImg = sh => `<img class="ovi ship" src="/shipicon/${sh.type}" alt="" draggable="false" onerror="this.outerHTML=svgIcon('${sh.type}')">`;
   const shipTile = (label, sh) => tile(shipImg(sh), label, `${esc(sh.name || tt('term.unnamed_ship', { type: tt('term.shiptype.' + sh.type) }))} ${cls(sh.class)}`,
     esc(tt('term.shiptype.' + sh.type)), `data-goship="${sh.index}"`);
@@ -739,7 +921,7 @@ async function overviewCards(row) {
       ${o.corvettes.map(c => shipTile(t('ov.corvette'), c)).join('')}
       ${o.multitool ? tile(ui('weapon'), t('ov.weapon'), `${esc(o.multitool.name || t('inv.mt', { n: o.multitool.index + 1 }))} ${cls(o.multitool.class)}`, t('ov.no_view_yet'), null) : ''}
     </div>`;
-  const jb = $('#ov-journey'); if (jb) jb.innerHTML = journeyHtml(o.journey);
+  const jb = $('#ov-journey'); if (jb) jb.innerHTML = journeyHtml(o.journey, o.ui || {});
   fleet.querySelectorAll('[data-goship]').forEach(a => a.onclick = e => { e.preventDefault(); S.openShip = +a.dataset.goship; S.view = 'ships'; renderEditor(); });
   fleet.querySelectorAll('[data-goinv]').forEach(a => a.onclick = async e => {
     e.preventDefault(); const id = a.dataset.goinv;
@@ -828,8 +1010,9 @@ const svgIcon = type => `<svg viewBox="0 0 64 44" class="shipicon" aria-hidden="
 const icon = type => `<img class="shipemblem" src="/shipicon/${type}" alt="" draggable="false" onerror="this.outerHTML=svgIcon('${type}')">`;
 const shipLabel = sh => sh.name || tt('term.unnamed_ship', { type: tt('term.shiptype.' + sh.type) });
 
-/* adjacency frames: technologies of the same family that touch get a frame of one colour, as in the game;
-   two different groups that touch (even at a corner) never share a colour */
+/* adjacency frames: technologies with the same BaseStat (it[9]) that touch get a frame, as in the game; each
+   BaseStat starts from its own colour (the same in every grid) and moves to the next free one only when another
+   family of the grid, or a group touching it (even at a corner), already has it, so two groups never blend */
 const ADJ_COLORS = ['#3fd0ff', '#4ee08a', '#e05cff', '#5b8cff', '#ff6fae', '#2fe0c8', '#b8f03a', '#9b7bff', '#ff9f43', '#f5f5f5'];
 function adjFrames(items) {
   const fam = {};
@@ -848,7 +1031,7 @@ function adjFrames(items) {
     }
     comps.push(cells);
   }
-  const color = {};
+  const color = {}, famColor = {};
   comps.forEach((cells, id) => {
     if (cells.length < 2) return;
     const near = new Set();
@@ -859,14 +1042,20 @@ function adjFrames(items) {
         if (c != null && c !== id && color[c] != null) near.add(color[c]);
       }
     }
-    let i = 0; while (near.has(i) && i < ADJ_COLORS.length - 1) i++;
-    color[id] = i;
+    const f = fam[cells[0]], n = ADJ_COLORS.length;
+    if (famColor[f] != null && !near.has(famColor[f])) { color[id] = famColor[f]; return; }
+    // other families of this grid keep theirs too, while the palette lasts
+    const taken = new Set(Object.entries(famColor).filter(([g]) => g !== f).map(([, c]) => c));
+    let i = [...f].reduce((h, ch) => (h * 31 + ch.charCodeAt(0)) >>> 0, 0) % n;
+    for (let j = 0; j < n && (near.has(i) || taken.has(i)); j++) i = (i + 1) % n;
+    for (let j = 0; j < n && near.has(i); j++) i = (i + 1) % n;
+    color[id] = famColor[f] = i;
   });
   const out = {};
   for (const [k, id] of Object.entries(comp)) {
     if (color[id] == null) continue;
     const [x, y] = k.split(',').map(Number), same = (dx, dy) => comp[`${x + dx},${y + dy}`] === id;
-    out[k] = { c: ADJ_COLORS[color[id]], e: (same(0, -1) ? '' : 't') + (same(1, 0) ? '' : 'r') + (same(0, 1) ? '' : 'b') + (same(-1, 0) ? '' : 'l') };
+    out[k] = { c: ADJ_COLORS[color[id]], n: comps[id].length, e: (same(0, -1) ? '' : 't') + (same(1, 0) ? '' : 'r') + (same(0, 1) ? '' : 'b') + (same(-1, 0) ? '' : 'l') };
   }
   return out;
 }
@@ -908,6 +1097,9 @@ function techTip(id, rid, vals) {
     const v = fmtRange(st, a, b); return `\n• ${statName(st)}${v ? ': ' + v : ''}`; }).join('');
   return out;
 }
+/* class of an upgrade module (C/B/A/S/X... as the game data gives it) and its badge in the cell's corner */
+const techCls = (id, rid) => ((S.tips && S.tips[realId(id, rid)]) || {}).c || '';
+const clsBadge = (id, rid) => { const c = techCls(id, rid); return c ? `<b class="tcls cls${esc(c)}" aria-hidden="true">${esc(c)}</b>` : ''; };
 function invGrid(ship, grid, inv, items, withSc, vals) {
   const adj = grid === 'tech' ? adjFrames(items) : {};
   const sc = new Set((withSc ? inv.sc : []).map(c => c.join(','))), valid = new Set(inv.valid_cells.map(c => c.join(',')));
@@ -921,15 +1113,16 @@ function invGrid(ship, grid, inv, items, withSc, vals) {
     const cls = `c ${sc.has(k) ? 'sc' : ''} ${valid.has(k) ? '' : 'locked'} ${it ? 'has' : ''} ${dmg ? 'dmg' : ''} ${low ? 'low' : ''} ${a ? 'adj ' + [...a.e].map(e => 'a' + e).join(' ') : ''}`;
     let inner = '', chg = '';
     if (it) {
-      const [, , id, a, m, kind, rid] = it;
-      const qty = grid === 'cargo' && kind !== 'Technology' && a > 1 ? `<b class="qty">${a}</b>` : '';
-      const pct = grid === 'tech' && kind === true && m > 0 ? Math.max(0, Math.min(100, Math.round(a / m * 100))) : null;
+      const [, , id, am, m, kind, rid] = it;
+      const qty = grid === 'cargo' && kind !== 'Technology' && am > 1 ? `<b class="qty">${am}</b>` : '';
+      const pct = grid === 'tech' && kind === true && m > 0 ? Math.max(0, Math.min(100, Math.round(am / m * 100))) : null;
       const bar = pct != null ? `<i class="chg" style="width:${pct}%"></i>${pct < 100 ? `<b class="pct">${pct}%</b>` : ''}` : '';
-      if (pct != null) chg = '\n' + rawT('grid.charge', { a: Math.max(0, a), m, p: pct });
-      inner = itemIcon(id, rid, qty + bar + (dmg ? '<b class="dmgi">!</b>' : ''));
+      if (pct != null) chg = '\n' + rawT('grid.charge', { a: Math.max(0, am), m, p: pct });
+      inner = itemIcon(id, rid, qty + bar + (dmg ? '<b class="dmgi">!</b>' : '') + (grid === 'tech' ? clsBadge(id, rid) : ''));
+      if (a) chg += '\n' + rawT('grid.adj', { n: a.n });
     }
     const cat = it ? catText(grp, grid === 'tech' ? 'Technology' : it[5]) : '';
-    const tcls = it && grid === 'tech' ? ((S.tips && S.tips[realId(it[2], it[6])]) || {}).c : '';
+    const tcls = it && grid === 'tech' ? techCls(it[2], it[6]) : '';
     h += `<span class="${cls}" data-cell="${k}" ${tcls ? `data-tipcls="${esc(tcls)}"` : ''} ${a ? `style="--adj:${a.c}"` : ''} ${it ? 'draggable="true"' : ''} title="${x + 1}·${y + 1}${it ? ' — ' + esc(itemName(it[2], it[6])) + (grid === 'cargo' && it[3] > 1 ? ' ×' + it[3] : '') + (sc.has(k) ? ' ★' : '') + (dmg ? '\n' + esc(rawT('grid.damaged')) : '') + esc(chg) + (low ? '\n' + esc(rawT('grid.low')) : '') + (cat ? '\n' + esc(cat) : '') + (grid === 'tech' ? esc(techTip(it[2], it[6], vals && vals[k])) : '') : (sc.has(k) ? ' ★' : '')}">${inner}</span>`;
   }
   return h + '</div>';
@@ -958,6 +1151,14 @@ function modulesHtml(I) {
   const items = [...I.tech_items].sort((a, b) => a[1] - b[1] || a[0] - b[0]);
   return `<details class="mods"><summary>${t('ship.modules', { n: items.length })}</summary><ul>${items.map(([x, y, id, a, m, ch, rid]) =>
     `<li><span>${esc(itemName(id, rid))}</span>${ch ? `<span class="muted small">${a < 0 ? 0 : a}/${m}</span>` : ''}</li>`).join('')}</ul></details>`;
+}
+/* ⚠ junto a ⇅: la nave tiene tecnología que su tipo no admite; el tooltip dice qué pasará con cada una */
+function badTechBtn(I, can) {
+  const bad = I.bad_tech || [];
+  if (!bad.length || !can('fix_tech')) return '';
+  const tip = [rawT('ship.bad_tech_tip', { n: bad.length })].concat(bad.map(([a, b]) => b
+    ? rawT('ship.bad_tech_swap', { a: itemName(a), b: itemName(b) }) : rawT('ship.bad_tech_drop', { a: itemName(a) }))).concat([rawT('ship.bad_tech_click')]).join('\n');
+  return `<button class="ibtn warnbtn" data-op="fix_tech" title="${esc(tip)}" aria-label="${esc(rawT('ship.fix_tech'))}">⚠</button>`;
 }
 function shipPanel(sh, f) {
   const I = sh.info, can = op => I && I.allowed.includes(op);
@@ -997,15 +1198,13 @@ function shipPanel(sh, f) {
       <span>Seed</span><span><code>${esc(I.seed || '—')}</code></span>
       <span>${t('ship.model')}</span><span><code>${esc(sh.model)}</code></span></div>
     ${realHtml(I.real)}
-    <div class="grids" style="--tw:${I.Inventory_TechOnly.w}fr;--cw:${I.Inventory.w}fr"><div class="scbox"><div class="schead"><b>${t('ship.sc_title')}</b>${I.Inventory_TechOnly.used > 1 ? `<button class="ibtn" data-autosort title="${esc(rawT('autosort.btn'))}" aria-label="${esc(rawT('autosort.btn'))}">⇅</button>` : ''}</div>
+    <div class="grids" style="--tw:${I.Inventory_TechOnly.w}fr;--cw:${I.Inventory.w}fr"><div class="scbox"><div class="schead"><b>${t('ship.sc_title')}</b>${I.Inventory_TechOnly.used > 1 ? `<button class="ibtn" data-autosort title="${esc(rawT('autosort.btn'))}" aria-label="${esc(rawT('autosort.btn'))}">⇅</button>` : ''}${badTechBtn(I, can)}</div>
       <span>${t('ship.sc_desc', { n: I.Inventory_TechOnly.super, max: I.sc_max, cls: esc(I.Inventory_TechOnly.cls), shape: scName(I.sc_shape) })}</span>
       ${invGrid(sh.index, 'tech', I.Inventory_TechOnly, I.tech_items, true, I.tech_vals)}
       ${g(I.Inventory_TechOnly, t('ship.tech'), `<span class="muted small">${t('ship.class_note')}</span>${modulesHtml(I)}`)}</div>
     <div class="scbox"><div class="schead"><b>${t('grid.cargo_title')}</b><button class="ibtn" data-cargosort title="${esc(rawT('inv.sort'))}" aria-label="${esc(rawT('inv.sort'))}" ${I.cargo_items.length ? '' : 'disabled'}>⇅</button></div>${cellsInfo(I.Inventory)}<span class="muted small">${t('grid.drag_hint')}</span>
       ${invGrid(sh.index, 'cargo', I.Inventory, I.cargo_items, false)}</div></div>
     ${why ? `<p class="muted small">🛡 ${why}</p>` : ''}
-    ${(I.bad_tech || []).length && can('fix_tech') ? `<div class="msg warn badtech"><span>⚠ ${t('ship.bad_tech', { n: I.bad_tech.length, items: esc(I.bad_tech.map(([a]) => itemName(a)).join(', ')) })}</span>
-      <button class="btn small" data-op="fix_tech">${t('ship.fix_tech')}</button></div>` : ''}
     <div class="acts">
       ${prim ? '' : `<div class="act"><button class="btn small" data-op="primary">★ ${t('ships.set_primary')}</button></div>`}
       ${act('seed', t('ship.seed'), `<div class="seedbox"><input data-in="seed" value="${esc(I.seed || '')}" placeholder="0x…" spellcheck="false">${sameModel ? `<select data-seedfrom title="${esc(rawT('ship.seed_from_tip'))}"><option value="">${t('ship.seed_from')}</option>${sameModel}</select>` : ''}<div class="seedhist" data-sh="${sh.index}"></div><span class="muted small">${t('ship.seed_note')}</span></div>`, 'wide')}
@@ -1021,23 +1220,67 @@ function shipPanel(sh, f) {
     </div></div>`;
 }
 
-/* auto-ordenar la tecnología: 1 o 2 prioridades para las supercargadas; el resto por adyacencia */
+/* auto-ordenar la tecnología: 1 o 2 estadísticas. Con dos y 3 o más supercargadas, el usuario reparte esas
+   celdas (25–75 %); después las dos elegidas tienen preferencia en la adyacencia y al final se acomoda el resto */
 const AUTOSORT_KEYS = ['damage', 'hyperdrive', 'shield', 'pulse'];
-function openAutosort(ship) {
-  const boxes = AUTOSORT_KEYS.map(k => `<label class="chk"><input type="checkbox" data-prio="${k}"> ${t('autosort.p.' + k)}</label>`).join('');
-  showModal(t('autosort.title'), `<p>${t('autosort.ask')}</p><div class="prios">${boxes}</div><p class="muted small">${t('autosort.note')}</p>`, [
+const AS = { sel: [], info: null, idx: -1, label: k => k };
+async function openAutosort(ship) {
+  let info = null;
+  try { info = await api('/api/session/autosort', { ship, families: true }, { quiet: true }); } catch (_) { info = null; }
+  asOpen(info, AUTOSORT_KEYS, k => t('autosort.p.' + k), t('autosort.ask'), t('autosort.note'), () => runAutosort(ship));
+}
+/* ventana común del auto-ordenar (naves y demás cuadrículas): recuadros con ✔, hasta dos; con dos, un clic en otro
+   cambia la última elegida y, con 3 o más supercargadas, una barra reparte esas celdas entre las dos */
+function asOpen(info, keys, label, ask, note, onCalc) {
+  Object.assign(AS, { sel: [], idx: -1, info, label });
+  const tiles = keys.map(k => `<button type="button" class="ptile" data-ptile="${esc(k)}"><span>${label(k)}</span><span class="pok">✔</span></button>`).join('');
+  showModal(t('autosort.title'), `<p>${ask}</p><div class="ptiles">${tiles}</div><div id="as-split"></div>
+    <p class="muted small">${note}</p>`, [
     { label: t('common.cancel'), onClick: closeModal },
-    { label: t('autosort.calc'), primary: true, onClick: () => runAutosort(ship) }]);
-  const sync = () => { const on = [...document.querySelectorAll('[data-prio]:checked')];
-    document.querySelectorAll('[data-prio]').forEach(c => { c.disabled = !c.checked && on.length >= 2; });
-    const btn = document.querySelector('#modal-actions .primary'); if (btn) btn.disabled = !on.length; };
-  document.querySelectorAll('[data-prio]').forEach(c => c.onchange = sync); sync();
+    { label: t('autosort.calc'), primary: true, onClick: onCalc }]);
+  document.querySelectorAll('[data-ptile]').forEach(b => b.onclick = () => {
+    const k = b.dataset.ptile, i = AS.sel.indexOf(k);
+    if (i >= 0) AS.sel.splice(i, 1);
+    else if (AS.sel.length < 2) AS.sel.push(k);
+    else AS.sel[1] = k;                         // ya hay dos: cambia la última elegida
+    autosortSync();
+  });
+  autosortSync();
+}
+function autosortSplit() {
+  const ch = AS.info?.choices || [];
+  return AS.sel.length === 2 && ch.length && AS.idx >= 0 ? ch[Math.min(AS.idx, ch.length - 1)] : null;
+}
+function autosortSync() {
+  const full = AS.sel.length >= 2;
+  document.querySelectorAll('[data-ptile]').forEach(b => {
+    const on = AS.sel.includes(b.dataset.ptile);
+    b.classList.toggle('on', on); b.classList.toggle('off', full && !on);
+    b.title = full && !on ? rawT('autosort.swap_hint') : '';
+  });
+  const btn = document.querySelector('#modal-actions .primary'); if (btn) btn.disabled = !AS.sel.length;
+  const box = document.getElementById('as-split'); if (!box) return;
+  const n = AS.info?.supercharged ?? 0, ch = AS.info?.choices || [];
+  if (AS.sel.length < 2) { box.innerHTML = ''; return; }
+  const [a, b] = AS.sel.map(k => AS.label(k));
+  if (!ch.length) { box.innerHTML = `<p class="msg info"><span>${t('autosort.split_auto', { n })}</span></p>`; return; }
+  if (AS.idx < 0 || AS.idx >= ch.length) AS.idx = ch.reduce((bi, v, i) => Math.abs(v / n - .5) < Math.abs(ch[bi] / n - .5) ? i : bi, 0);
+  const cells = x => x === 1 ? t('autosort.cell1') : t('autosort.cells', { n: x });
+  const draw = () => {
+    const x = autosortSplit(), pa = Math.round(x / n * 100);
+    box.querySelector('.splitv').innerHTML = `<span><b>${a}</b> ${pa} % · ${cells(x)}</span><span>${cells(n - x)} · ${100 - pa} % <b>${b}</b></span>`;
+  };
+  box.innerHTML = `<div class="splitbox"><div class="muted small">${t('autosort.split', { n })}</div>
+    <input type="range" min="0" max="${ch.length - 1}" step="1" value="${AS.idx}" data-split>
+    <div class="splitv"></div><p class="muted small">${t('autosort.split_note')}</p></div>`;
+  box.querySelector('[data-split]').oninput = e => { AS.idx = +e.target.value; draw(); };
+  draw();
 }
 async function runAutosort(ship) {
-  const prios = [...document.querySelectorAll('[data-prio]:checked')].map(c => c.dataset.prio);
+  const prios = [...AS.sel], split = autosortSplit();
   lockModal();
-  let r; try { r = await api('/api/session/autosort', { ship, priorities: prios }); } catch (e) { closeModal(); return toast(errText(e), true); }
-  const nm = b => esc(S.names[r.names[b]] || r.names[b] || b);
+  let r; try { r = await api('/api/session/autosort', { ship, priorities: prios, ...(split != null ? { split } : {}) }); } catch (e) { closeModal(); return toast(errText(e), true); }
+  const nm = b => esc(r.names[b] ? itemName(r.names[b]) : b);
   const fmt = v => (Math.round(v * 10) / 10).toLocaleString(S.state?.settings?.ui_lang || 'es');
   const row = (label, a, b) => { const d = b - a, cls = Math.abs(d) < 0.05 ? '' : d > 0 ? 'good' : 'bad';
     return `<tr><td>${label}</td><td>${fmt(a)}</td><td>→</td><td class="${cls}">${fmt(b)}</td></tr>`; };
@@ -1047,7 +1290,9 @@ async function runAutosort(ship) {
   // weapons: only the ones that change, plus the recommended one
   Object.keys(r.before).filter(k => k.startsWith('dps:') && (Math.abs(r.after[k] - r.before[k]) >= 0.05 || k.slice(4) === r.recommend))
     .forEach(k => rows.push(row(t('autosort.v.dps', { w: nm(k.slice(4)) }), r.before[k], r.after[k])));
-  const rec = r.recommend ? `<p class="msg info"><span>${t('autosort.recommend', { w: nm(r.recommend) })}</span></p>` : '';
+  const rec = (r.recommend ? `<p class="msg info"><span>${t('autosort.recommend', { w: nm(r.recommend) })}</span></p>` : '')
+    + (r.split ? `<p class="muted small">${t('autosort.split_done', { a: t('autosort.p.' + r.priorities[0]), x: r.split[0], b: t('autosort.p.' + r.priorities[1]), y: r.split[1] })}${
+      split != null && r.split[0] !== split ? ' ' + t('autosort.split_capped') : ''}</p>` : '');
   const body = r.moves.length
     ? `${rec}<table class="astable">${rows.join('')}</table><p class="muted small">${t('autosort.moves', { n: r.moves.length })}</p><p class="muted small">${t('autosort.how')}</p>`
     : `${rec}<p>${t('autosort.already')}</p>`;
@@ -1226,6 +1471,7 @@ function invLabel(c) {
 }
 const fold = v => String(v ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
 const fmtN = n => Number(n).toLocaleString(NUM_LOCALE[S.state && S.state.settings.ui_lang] || 'es-ES');
+const fmt1 = n => Number(n).toLocaleString(NUM_LOCALE[S.state && S.state.settings.ui_lang] || 'es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 function itemKeys(id, rid) {
   const r = realId(id, rid);
   if (!r) return fold(t('item.procedural'));
@@ -1254,6 +1500,7 @@ async function viewInventories() {
       <summary><span class="ttl"><span>${esc(label)}</span>${flag}</span>
         <span class="muted small">${t('inv.cells', { used, valid: c.valid.length })}</span></summary>
       ${c.blocked ? `<p class="msg warn"><span>${t('msg.' + c.blocked)}</span></p>` : `<p class="muted small">${t('inv.tech_hint')}</p>`}
+      ${c.blocked ? '' : gridTools(c)}
       ${boxGrid(c)}</details>`;
     return `<details class="card invbox" data-inv="${c.id}" ${S.invOpen.has(c.id) ? 'open' : ''}>
       <summary><span class="ttl">${emb}<span>${esc(label)}</span>${chest ? `<button class="pencil" data-rename="${c.id}" title="${esc(rawT('inv.rename'))}" aria-label="${esc(rawT('inv.rename'))}">✎</button>` : ''}</span>
@@ -1263,7 +1510,8 @@ async function viewInventories() {
       <div class="row end invbar">
         ${gatherable ? `<button class="btn small" data-gather="${c.id}" title="${esc(rawT('inv.gather_hint'))}">${t('inv.gather')}</button>` : ''}
         <button class="btn small" data-sort="${c.id}" title="${esc(rawT('inv.sort_hint'))}" ${used ? '' : 'disabled'}>${t('inv.sort')}</button>
-        <button class="btn small" data-movesel="${c.id}" title="${esc(rawT('inv.movesel_hint'))}" ${selCount(c.id) ? '' : 'disabled'}>${t('inv.movesel')}${selCount(c.id) ? ` (${selCount(c.id)})` : ''}</button></div>
+        <button class="btn small" data-movesel="${c.id}" title="${esc(rawT('inv.movesel_hint'))}" ${selCount(c.id) ? '' : 'disabled'}>${t('inv.movesel')}${selCount(c.id) ? ` (${selCount(c.id)})` : ''}</button>
+        ${['suit', 'freighter'].includes(c.kind) ? gridTools(c, true) : ''}</div>
       ${boxGrid(c)}</details>`;
   };
   const level = d.level ? t('inv.level', { level: rawT('inv.level.' + d.level) }) : t('inv.no_level');
@@ -1280,28 +1528,71 @@ async function viewInventories() {
   bindInventories();
   applyInvSearch();
 }
+/* herramientas de cada cuadrícula (exotraje, carguero, multiherramientas): auto-ordenar la tecnología,
+   reparar todo, recargar, habilitar celdas y ampliar al máximo; todo pasa por la vista previa */
+const GRID_MAXS = { suit: [10, 12], suittech: [10, 6], mttech: [10, 6], freighter: [10, 12], freightertech: [10, 6] };
+function gridTools(c, inline = false) {
+  const tech = TECH_KINDS.has(c.kind), closed = c.w * c.h - c.valid.length, mx = GRID_MAXS[c.kind];
+  const full = mx && c.w === mx[0] && c.h === mx[1] && !closed;
+  const dmg = c.items.some(it => it[8]), b = (attr, icon, tip, off) =>
+    `<button class="ibtn" ${attr} title="${esc(tip)}" aria-label="${esc(tip)}" ${off ? 'disabled' : ''}>${icon}</button>`;
+  const fr = c.kind === 'freighter' || c.kind === 'freightertech';
+  const out = [
+    tech ? b(`data-gsort="${c.id}"`, '⇅', rawT('inv.g_autosort'), c.items.length < 2) : '',
+    tech ? b(`data-gop="repair_all" data-ginv="${c.id}"`, '🔧', dmg ? rawT('inv.g_repair') : rawT('inv.g_repair_none'), !dmg) : '',
+    tech ? b(`data-gop="recharge" data-ginv="${c.id}"`, '⚡', rawT('inv.g_recharge'), false) : '',
+    b(fr ? `data-frop="unlock"` : `data-ggrid="unlock" data-ginv="${c.id}"`, '🔓', closed ? rawT('inv.g_unlock', { n: closed }) : rawT('inv.g_unlock_none'), !closed),
+    mx ? b(fr ? `data-frop="expand"` : `data-ggrid="expand" data-ginv="${c.id}"`, '⤢', full ? rawT('inv.g_expand_max') : rawT('inv.g_expand', { w: mx[0], h: mx[1] }), full) : ''];
+  return inline ? out.join('') : `<div class="row end invbar gtools">${out.join('')}</div>`;
+}
+async function openGridSort(cid) {
+  let r; try { r = await api('/api/session/autosort', { inv: cid, families: true }); } catch (e) { return toast(errText(e), true); }
+  const names = r.names;
+  asOpen(r, Object.keys(names), f => esc(itemName(names[f])), t('autosort.ask_grid'), t('autosort.note_grid'), () => runGridSort(cid, names));
+}
+async function runGridSort(cid, names) {
+  const prios = AS.sel.map(f => 'fam:' + f), split = autosortSplit();
+  lockModal();
+  let r; try { r = await api('/api/session/autosort', { inv: cid, priorities: prios, ...(split != null ? { split } : {}) }); } catch (e) { closeModal(); return toast(errText(e), true); }
+  const pct = (a, b) => a > 0 ? Math.round((b / a - 1) * 1000) / 10 : 0;
+  const rows = Object.keys(r.before).filter(k => k.startsWith('score:') && Math.abs(r.after[k] - r.before[k]) > 1e-6).map(k => {
+    const d = pct(r.before[k], r.after[k]);
+    return `<tr><td>${esc(itemName(names[k.slice(6)] || k.slice(6)))}</td><td class="${d > 0 ? 'good' : d < 0 ? 'bad' : ''}">${d > 0 ? '+' : ''}${d}%</td></tr>`; });
+  const nm = p => esc(itemName(names[p.slice(4)] || p.slice(4)));
+  const rec = r.split ? `<p class="muted small">${t('autosort.split_done', { a: nm(r.priorities[0]), x: r.split[0], b: nm(r.priorities[1]), y: r.split[1] })}${
+    split != null && r.split[0] !== split ? ' ' + t('autosort.split_capped') : ''}</p>` : '';
+  const body = r.moves.length ? `${rec}<table class="astable">${rows.join('')}</table><p class="muted small">${t('autosort.moves', { n: r.moves.length })}</p><p class="muted small">${t('autosort.how_grid')}</p>`
+    : `${rec}<p>${t('autosort.already')}</p>`;
+  showModal(t('autosort.title'), body, [
+    { label: t('common.cancel'), onClick: closeModal },
+    ...(r.moves.length ? [{ label: t('common.preview'), primary: true, onClick: () => { closeModal(); previewAndApply('inv', { op: 'arrange', inv: r.inv, moves: r.moves }, reloadSession); } }] : [])]);
+}
 function boxGrid(c) {
   const valid = new Set(c.valid.map(v => v.join(','))), at = Object.fromEntries(c.items.map(it => [`${it[0]},${it[1]}`, it]));
+  const adj = adjFrames(c.items);
   let h = `<div class="igrid fluid" data-inv="${c.id}" style="grid-template-columns:repeat(${c.w},minmax(0,1fr))">`;
   for (let y = 0; y < c.h; y++) for (let x = 0; x < c.w; x++) {
-    const k = `${x},${y}`, it = at[k];
+    const k = `${x},${y}`, it = at[k], f = adj[k];
     let inner = '', title = `${x + 1}·${y + 1}`, tipText = '', tipCls = '';
     if (it) {
-      const [, , id, a, m, kind, rid, grp, dmg] = it;
+      const [, , id, a, m, kind, rid, grp, dmg, , chargeable] = it;
       if (kind === 'Technology') {
-        const bar = m > 0 && a >= 0 ? `<i class="chg" style="width:${Math.max(0, Math.min(100, a / m * 100))}%"></i>` : '';
-        inner = itemIcon(id, rid, (realId(id, rid) ? bar : '') + (dmg ? '<b class="dmgi">!</b>' : ''));
-        title += ` — ${itemName(id, rid)}${m > 0 && a >= 0 ? ` (${fmtN(a)}/${fmtN(m)})` : ''}${dmg ? '\n' + rawT('grid.damaged') : ''}`;
-        tipText = techTip(id, rid, c.vals && c.vals[k]); tipCls = ((S.tips && S.tips[realId(id, rid)]) || {}).c || '';
+        const pct = chargeable && m > 0 && a >= 0 ? Math.max(0, Math.min(100, Math.round(a / m * 100))) : null;
+        const bar = pct != null ? `<i class="chg" style="width:${pct}%"></i>${pct < 100 ? `<b class="pct">${pct}%</b>` : ''}` : '';
+        inner = itemIcon(id, rid, bar + (dmg ? '<b class="dmgi">!</b>' : '') + clsBadge(id, rid));
+        title += ` — ${itemName(id, rid)}${pct != null ? ` (${fmtN(a)}/${fmtN(m)})` : ''}${dmg ? '\n' + rawT('grid.damaged') : ''}${f ? '\n' + rawT('grid.adj', { n: f.n }) : ''}`;
+        tipText = techTip(id, rid, c.vals && c.vals[k]); tipCls = techCls(id, rid);
       } else {
         inner = itemIcon(id, rid, a > 1 ? `<b class="qty">${a > 9999 ? fmtN(a) : a}</b>` : '');
-        title += ` — ${itemName(id, rid)} ×${fmtN(a)} (${rawT('inv.limit_tip', { mx: fmtN(m) })})`;
+        const pr = (S.inv && S.inv.data.procs || {})[id];      // tesoros, fósiles, muestras: lo que el juego genera de la seed
+        title += ` — ${pr ? pr.name : itemName(id, rid)} ×${fmtN(a)} (${rawT('inv.limit_tip', { mx: fmtN(m) })})`;
+        if (pr) title += `\n${rawT('inv.proc_line', { rar: rawT('inv.rarity.' + pr.rarity), v: fmtN(pr.value), age: fmtN(pr.age) })}\n${pr.desc}`;
       }
       const cat = catText(grp, kind);
       if (cat) title += `\n${cat}`;
       title += tipText;
     }
-    h += `<span ${tipCls ? `data-tipcls="${esc(tipCls)}"` : ''} class="c ${valid.has(k) ? '' : 'locked'} ${it ? 'has' : ''} ${it && it[8] ? 'dmg' : ''} ${it && S.invSel?.[c.id]?.has(k) ? 'sel' : ''}" data-cell="${k}" ${it ? `draggable="true" data-k="${esc(itemKeys(it[2], it[6]))}" data-id="${esc(it[2])}"` : ''} title="${esc(title)}">${inner}</span>`;
+    h += `<span ${tipCls ? `data-tipcls="${esc(tipCls)}"` : ''} ${f ? `style="--adj:${f.c}"` : ''} class="c ${valid.has(k) ? '' : 'locked'} ${it ? 'has' : ''} ${it && it[8] ? 'dmg' : ''} ${it && S.invSel?.[c.id]?.has(k) ? 'sel' : ''} ${f ? 'adj ' + [...f.e].map(e => 'a' + e).join(' ') : ''}" data-cell="${k}" ${it ? `draggable="true" data-k="${esc(itemKeys(it[2], it[6]))}" data-id="${esc(it[2])}"` : ''} title="${esc(title)}">${inner}</span>`;
   }
   return h + '</div>';
 }
@@ -1590,6 +1881,10 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeCtx()
 window.addEventListener('scroll', closeCtx, true);
 
 function bindInventories() {
+  document.querySelectorAll('[data-gsort]').forEach(b => b.onclick = e => { e.preventDefault(); openGridSort(b.dataset.gsort); });
+  document.querySelectorAll('[data-gop]').forEach(b => b.onclick = e => { e.preventDefault(); previewAndApply('inv', { op: b.dataset.gop, inv: b.dataset.ginv }, reloadSession); });
+  document.querySelectorAll('[data-ggrid]').forEach(b => b.onclick = e => { e.preventDefault(); previewAndApply('grid', { op: b.dataset.ggrid, inv: b.dataset.ginv }, reloadSession); });
+  document.querySelectorAll('.invbox [data-frop]').forEach(b => b.onclick = e => { e.preventDefault(); previewAndApply('fr', { op: b.dataset.frop }, reloadSession); });
   const q = $('#inv-q');
   q.oninput = () => { S.invQ = q.value; applyInvSearch(); };
   const allBtn = $('#inv-all');
@@ -1650,9 +1945,9 @@ function bindInventories() {
       e.preventDefault(); c.classList.remove('over');
       const g = c.closest('.igrid'), f = from; from = null;
       if (!f || (f.inv === g.dataset.inv && f.cell === c.dataset.cell)) return;
-      if (f.multi && f.inv !== g.dataset.inv) {
-        g.closest('.invbox').classList.add('pending');
-        return quickStage('inv', { op: 'move_many', src: f.inv, cells: f.multi, dst: g.dataset.inv });
+      if (f.multi) {     // varios seleccionados: caen donde se sueltan, con su misma forma (la vista previa avisa si no caben)
+        return previewAndApply('inv', { op: 'move_shape', src: f.inv, cells: f.multi, dst: g.dataset.inv,
+          anchor: f.cell.split(',').map(Number), to: c.dataset.cell.split(',').map(Number) }, reloadSession);
       }
       // vista inmediata solo para mover/intercambiar en el mismo inventario; juntar pilas o pasar a otro lo confirma el servidor
       if (f.inv === g.dataset.inv && c.dataset.id !== f.id) swapCells(g, f.cell, c.dataset.cell);
@@ -1721,7 +2016,7 @@ function misStateText(m) {
   if (m.state === 'inactive') return `<span class="pill gray">${t('mis.state.inactive')}</span>`;
   if (m.state === 'mark') return `<span class="pill violet" title="${esc(rawT('mis.mark_tip'))}">${t('mis.state.mark')}</span>`;
   // the game leaves a finished mission at the step where its branch ended, so "X of N" is not progress
-  return `<span class="pill blue" title="${esc(rawT('mis.stage_tip'))}">${t('mis.stage_saved', { p: m.progress })}</span>`;
+  return `<span class="pill blue" title="${esc(rawT('mis.stage_tip', { p: m.progress }))}">${t('mis.stage_saved', { p: m.progress })}</span>`;
 }
 /* misiones distintas con el mismo título (p. ej. las etapas de un capítulo): juntas, bajo un encabezado */
 function misGrouped(list) {
@@ -1806,6 +2101,277 @@ function misStageDialog() {
 /* -- Asentamientos (fase 5): ver, renombrar, quitar perks, descartar la decisión pendiente; asesor -- */
 const SET_STATS = ['Happiness', 'Production', 'Upkeep', 'Sentinels', 'Debt', 'Alert', 'BugAttack'];
 const fmtSigned = n => (n > 0 ? '+' : '') + fmtN(n);
+/* ---------- Carguero (v0.11.0): ficha, escuadrón, almacén, fragatas, personal, refinadores, extractor, incursiones ---------- */
+const FR_TABS = [['card', 'freighter'], ['squadron', 'room_vehicle'], ['archive', 'archive'], ['frigates', 'frigate'],
+  ['staff', 'crew'], ['refiners', 'room_refiner'], ['extractor', 'room_extr'], ['expeditions', 'room_fleet']];
+const FR_CLASSICON = { Pirate: 'fleet_combat', Balanced: 'fleet_speed', Combat: 'fleet_combat', Exploration: 'fleet_exploration', Mining: 'fleet_mining', Diplomacy: 'fleet_trade', Support: 'fleet_fuel' };
+const FR_STAFFICON = { weapons: 'mis_npcwea', farmer: 'mis_npcfar', builder: 'mis_npcbui', vehicles: 'mis_npcveh', scientist: 'mis_npcsci' };   // el marcador del juego cuando el especialista tiene una misión
+const FR_RACEICON = { gek: 'gek', korvax: 'korvax', vykeen: 'vykeen', autophage: 'builder' };
+const FR_FRIGATE_RACE = { Traders: 'gek', Warriors: 'vykeen', Explorers: 'korvax', Robots: 'builder' };
+const frIco = (n, c = 'ovi') => n ? `<img class="${c}" src="/uiicon/${n}" alt="" draggable="false" onerror="this.style.visibility='hidden'">` : '';
+const frCls = c => c ? `<span class="ovclass c${esc(c)}">${esc(c)}</span>` : '';
+const frRace = r => r ? t('ov.race.' + r) : '—';
+async function viewFreighter() {
+  const key = `${S.sess.slot}:${S.sess.changes.length}:${S.sess.dirty}`;
+  if (!S.fr || S.fr.key !== key) {
+    if (!S.fr) $('#main').innerHTML = `<h1>${t('fr.title')}</h1><p class="muted">${t('inv.loading')}</p>`;
+    let data;
+    try { data = await api('/api/session/freighter', null, { quiet: true }); }
+    catch (e) { $('#main').innerHTML = `<p class="msg block"><span>${esc(errText(e))}</span></p>`; return; }
+    S.fr = { key, data };
+    if (S.view !== 'freighter') return;
+  }
+  const d = S.fr.data, tab = S.frTab || 'card';
+  if (!d.freighter) { $('#main').innerHTML = `<h1>${t('fr.title')}</h1><p class="msg info"><span>${t('fr.none')}</span></p>`; return; }
+  const count = { squadron: d.squadron.filter(p => !p.empty).length, archive: d.archive.filter(a => !a.empty).length,
+    frigates: d.frigates.length, staff: d.staff.length, expeditions: d.expeditions.length,
+    refiners: d.refiners.filter(r => r.state !== 'idle').length || null };
+  const tabs = FR_TABS.map(([id, ic]) => `<button class="frtab ${id === tab ? 'active' : ''}" data-frtab="${id}">${frIco(ic, 'frti')}
+      <span>${t('fr.tab.' + id)}</span>${count[id] != null ? `<b class="frn">${count[id]}</b>` : ''}</button>`).join('');
+  const body = { card: frCard, squadron: frSquadron, archive: frArchive, frigates: frFrigates, staff: frStaff,
+    refiners: frRefiners, extractor: frExtractor, expeditions: frExpeditions }[tab](d, tab);
+  $('#main').innerHTML = `<h1>${t('fr.title')}</h1><p class="help">${t('fr.help')}</p><div class="frtabs">${tabs}</div><div id="frbody">${body}</div>`;
+  document.querySelectorAll('[data-frtab]').forEach(b => b.onclick = () => { S.frTab = b.dataset.frtab; viewFreighter(); });
+  const rb = $('[data-frrenamebar]');
+  if (rb) {
+    $('[data-frrename]').onclick = () => { rb.hidden = !rb.hidden; if (!rb.hidden) { const i = rb.querySelector('input'); i.focus(); i.select(); } };
+    $('[data-frrenamecancel]').onclick = () => { rb.hidden = true; };
+    const ok = () => { rb.hidden = true; quickStage('fr', { op: 'rename', name: rb.querySelector('input').value }); };
+    $('[data-frrenameok]').onclick = ok;
+    rb.querySelector('input').onkeydown = e => { if (e.key === 'Enter') ok(); if (e.key === 'Escape') rb.hidden = true; };
+  }
+  document.querySelectorAll('[data-frop]').forEach(b => b.onclick = () => previewAndApply('fr', { op: b.dataset.frop }, reloadSession));
+  document.querySelectorAll('[data-sq]').forEach(b => b.onclick = () => {
+    const i = +b.dataset.sqi, to = document.querySelector(`[data-sqto="${i}"]`);
+    previewAndApply('fl', { op: b.dataset.sq, i, to: to ? +to.value : undefined }, reloadSession); });
+  document.querySelectorAll('[data-sqimp]').forEach(b => b.onclick = () => sqImportDialog(+b.dataset.sqimp));
+  document.querySelectorAll('[data-artake]').forEach(b => b.onclick = () => previewAndApply('fl', { op: 'ar_take', i: +b.dataset.artake }, reloadSession));
+  const st = $('#ar-store');
+  if (st) st.onclick = () => previewAndApply('fl', { op: 'ar_store', ship: +$('#ar-ship').value, cargo_to: $('#ar-cargo').value }, reloadSession);
+  document.querySelectorAll('[data-fgrename]').forEach(b => b.onclick = () => {
+    const bar = document.querySelector(`[data-fgrenamebar="${b.dataset.fgrename}"]`); bar.hidden = false; bar.querySelector('input').focus(); });
+  document.querySelectorAll('[data-fgrenamecancel]').forEach(b => b.onclick = () => { document.querySelector(`[data-fgrenamebar="${b.dataset.fgrenamecancel}"]`).hidden = true; });
+  document.querySelectorAll('[data-fgrenameok]').forEach(b => b.onclick = () => {
+    const i = +b.dataset.fgrenameok, v = document.querySelector(`[data-fgrenamebar="${i}"] input`).value;
+    previewAndApply('fl', { op: 'fg_rename', i, name: v }, reloadSession); });
+  document.querySelectorAll('[data-frinv]').forEach(a => a.onclick = async e => {
+    e.preventDefault(); const id = a.dataset.frinv;
+    S.invOpen = S.invOpen || new Set(['suit', 'freighter']); S.invOpen.add(id); S.view = 'inventories'; renderTopbar(); await viewInventories();
+    const el = document.querySelector(`.invbox[data-inv="${id}"]`); el && el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  });
+}
+const frOp = (op, icon, tip, off) => `<button class="ibtn" data-frop="${op}" title="${esc(tip)}" aria-label="${esc(tip)}" ${off ? 'disabled' : ''}>${icon}</button>`;
+function frCard(d) {
+  const f = d.freighter, a = f.address || {}, c = f.inv.cargo || {}, te = f.inv.tech || {};
+  const closed = (c.w * c.h - c.open) + (te.w * te.h - te.open);
+  const full = c.w * c.h === 120 && te.w * te.h === 60 && !closed;
+  const inv = (id, x, label) => x ? `<a href="#" class="ovt link" data-frinv="${id}"><div class="ovimg">${frIco(id === 'freighter' ? 'freighter' : 'room_b')}</div>
+      <div class="ovtx"><span class="ovl">${label}</span><b class="ovv">${x.w} × ${x.h} ${frCls(x.cls)}</b>
+      <span class="ovs">${t('fr.cells', { open: x.open, total: x.w * x.h, used: x.used })}</span></div><span class="ovgo">›</span></a>` : '';
+  // salas como cuadrícula de íconos; los almacenes van aparte (cada uno abre su contenedor en Inventarios)
+  const rooms = Object.entries(f.rooms).filter(([r]) => r.startsWith('FRE_ROOM_') && !r.startsWith('FRE_ROOM_STORE'))
+    .sort((x, y) => itemName(x[0]).localeCompare(itemName(y[0])))
+    .map(([r, n]) => `<div class="frroom" title="${esc(itemName(r))}"><div class="frri">${itemIcon(r)}${n > 1 ? `<b class="qty">×${n}</b>` : ''}</div><span>${esc(itemName(r))}</span></div>`).join('');
+  const stores = (f.storage || []).map(x => `<a href="#" class="frroom link" data-frinv="${x.cid}" title="${esc(rawT('fr.store_open'))}">
+      <div class="frri">${itemIcon('FRE_ROOM_STORE' + x.n)}</div><span>${esc(x.name || tt('term.storage_n', { n: x.n }))}</span>
+      ${x.w ? `<span class="muted small">${t('fr.store_used', { used: x.used, total: x.open })}</span>` : ''}</a>`).join('');
+  const head = `<div class="card frhead"><div class="frhero">${frIco('freighter', 'frbig')}<div>
+      <h2>${esc(f.name || t('fr.unnamed'))} ${frCls(f.cls)} <button class="pencil" data-frrename title="${esc(rawT('fr.rename'))}" aria-label="${esc(rawT('fr.rename'))}">✎</button></h2>
+      <div class="renamebar" data-frrenamebar hidden><input maxlength="42" value="${esc(f.name || '')}">
+        <button class="btn small primary" data-frrenameok>${t('inv.rename_ok')}</button><button class="btn small" data-frrenamecancel>${t('common.cancel')}</button></div>
+      <p class="muted">${t('fr.kind.' + f.kind)} · ${t('fr.captain')}: ${frIco(FR_RACEICON[f.captain.race], 'frsi')} ${frRace(f.captain.race)}</p>
+      <p class="muted small">${t('fr.where', { g: a.galaxy_name ? esc(a.galaxy_name) : a.galaxy != null ? a.galaxy + 1 : '—', x: a.x, y: a.y, z: a.z, s: a.system })}${f.dismissed ? ' · ' + t('fr.dismissed') : ''}</p>
+      <p class="muted small">${t('fr.seed')}: <code>${esc(f.seed || '—')}</code></p></div></div></div>`;
+  const invs = `<div class="card"><h3>${t('fr.invs')}</h3><div class="ovrow incard">${inv('freightertech', f.inv.tech, t('fr.inv_tech'))}${inv('freighter', f.inv.cargo, t('fr.inv_cargo'))}</div>
+    <div class="row frops">${frOp('unlock', '🔓', rawT('fr.unlock', { n: closed }), !closed)}
+      ${frOp('expand', '⤢', rawT('fr.expand') + ' — ' + (full ? rawT('fr.expand_max') : f.cls === 'S' ? rawT('fr.expand_note') : rawT('fr.expand_needs_s')), full || f.cls !== 'S')}</div>
+    <p class="muted small">${t('fr.inv_hint')}</p></div>`;
+  const st = f.stats, stRow = (k, v) => `<div class="frsb"><span>${t('fr.stat.' + k)}</span><b>${v}</b></div>`;
+  const statCard = st ? `<div class="card"><h3>${t('fr.stats')}</h3><div class="frsheet">${stRow('hyper', fmt1(st.hyperdrive))}${stRow('warp', fmt1(st.warp))}
+    ${stRow('storage', fmtN(st.storage))}${stRow('fleet', fmt1(st.fleet))}</div><p class="muted small">${t('fr.stats_hint')}</p></div>` : '';
+  const storeCard = stores ? `<div class="card"><h3>${t('fr.stores', { n: f.storage.length })}</h3><div class="frrooms">${stores}</div>
+    <p class="muted small">${t('fr.stores_hint')}</p></div>` : '';
+  // columna 1: el carguero, sus inventarios y almacenes; columna 2: las salas
+  return `<div class="frcols"><div>${head}${statCard}${invs}${storeCard}</div>
+    <div><div class="card"><h3>${t('fr.rooms', { n: f.base_parts })}</h3><div class="frrooms">${rooms || t('common.none')}</div></div></div></div>`;
+}
+/* ícono de cada nave según su modelo (los mismos del juego que usa Naves) */
+const frShip = (type, cls = 'frship') => type ? `<img class="${cls}" src="/shipicon/${type}" alt="" draggable="false" onerror="this.outerHTML=svgIcon('${type}')">` : '';
+/* barra con nivel: 0–100 % */
+const frBar = (label, val, pct, tip, cls = '') => `<div class="frsb ${cls}" ${tip ? `title="${esc(tip)}"` : ''}><span>${label}</span><b>${val}</b><span class="frbar"><i style="width:${Math.max(2, Math.min(100, pct))}%"></i></span></div>`;
+const RANKS = ['C', 'B', 'A', 'S'];
+function frSquadron(d) {
+  const filled = d.squadron.filter(p => !p.empty), opts = (skip) => d.squadron.filter(p => p.i !== skip && p.unlocked)
+    .map(p => `<option value="${p.i}">${t('fr.pilot', { n: p.i + 1 })}${p.empty ? ' — ' + rawT('fr.empty') : ' — ' + rawT('ov.race.' + p.race)}</option>`).join('');
+  const grade = g => frBar(esc(g.label), esc(g.grade.text), (11 - g.grade.n) * 10, rawT('fr.grade_tip', { n: g.grade.n }), g.cls || '');
+  const card = p => {
+    const imp = `<button class="btn small" data-sqimp="${p.i}" title="${esc(rawT('fr.sq_import_tip'))}">${t('fr.sq_import')}</button>`;
+    if (p.empty) return `<div class="card frg frpilot empty"><div class="frgh"><span class="ovemo">—</span><div><b>${t('fr.pilot', { n: p.i + 1 })}</b>
+      <div class="muted small">${p.unlocked ? t('fr.empty') : t('fr.locked')}</div></div></div>${p.unlocked ? `<div class="row frpops">${imp}</div>` : ''}</div>`;
+    const sh = p.sheet;
+    const rows = sh ? [...sh.skills.map(x => ({ label: x.text, grade: x.grade })), { label: sh.virtue.text, grade: sh.virtue.grade, cls: 'good' },
+      { label: sh.quirk.text, grade: sh.quirk.grade, cls: 'quirk' }].map(grade).join('') : '';
+    return `<div class="card frg frpilot"><div class="frgh">${frIco(FR_RACEICON[p.race])}<div>
+        <b>${t('fr.pilot', { n: p.i + 1 })}</b> ${frCls(RANKS[p.rank] || p.rank)}
+        <div class="muted small">${frRace(p.race)}</div></div><div class="frshipbox" title="${esc(tt('term.shiptype.' + p.ship_type))}">${frShip(p.ship_type)}</div></div>
+      ${sh ? `<div class="frsheet">${rows}</div><div class="small">${esc(sh.kills_label)}: <b>${fmtN(sh.kills)}</b></div>
+        <div class="muted small">${t('fr.ship_note')}: ${esc(sh.ship_note)}</div>` : ''}
+      <div class="row frpops">
+        <select data-sqto="${p.i}" aria-label="${esc(rawT('fr.sq_target'))}">${opts(p.i)}</select>
+        <button class="btn small" data-sq="sq_swap" data-sqi="${p.i}" title="${esc(rawT('fr.sq_swap_tip'))}">${t('fr.sq_swap')}</button>
+        <button class="btn small" data-sq="sq_copy" data-sqi="${p.i}" title="${esc(rawT('fr.sq_copy_tip'))}">${t('fr.sq_copy')}</button>
+        <button class="btn small danger" data-sq="sq_dismiss" data-sqi="${p.i}" title="${esc(rawT('fr.sq_dismiss_tip'))}">${t('fr.sq_dismiss')}</button>${imp}</div></div>`;
+  };
+  return `<p class="muted">${t('fr.sq_help2', { n: filled.length })}</p><div class="frlist">${d.squadron.map(card).join('')}</div>
+    <p class="muted small">${t('fr.sq_note')}</p>`;
+}
+/* traer un piloto de otra partida (otro slot, una importada o un slot de Xbox) tal como el juego lo guardó */
+function sqImportDialog(to) {
+  const imp = S.sess.imported, here = imp ? null : S.sess.slot;
+  const srcs = [
+    ...(S.slots || []).filter(s => s.files && s.slot !== here).map(s => [{ kind: 'steam', slot: s.slot }, `Steam · ${t('common.slot')} ${s.slot} · ${slotName(s)}`]),
+    ...((S.imported || {}).items || []).filter(i => !i.error && !(imp && imp.id === i.id)).map(i => [{ kind: 'imported', id: i.id }, `📥 ${i.label || i.id}`]),
+    ...((S.xbox || {}).accounts || []).flatMap(a => (a.slots || []).filter(d => !(imp && imp.native && (imp.xbox || {}).root === a.root && imp.slot === d.slot))
+      .map(d => [{ kind: 'xbox', root: a.root, slot: d.slot }, `Xbox · ${t('common.slot')} ${d.slot} · ${(newest(d) || {}).name || rawT('common.unnamed')}`]))];
+  if (!srcs.length) return toast(rawT('fr.sq_import_nosrc'), true);
+  showModal(t('fr.sq_import_title', { n: to + 1 }), `<p>${t('fr.sq_import_ask', { n: to + 1 })}</p>
+    <label>${t('fr.sq_import_src')} <select id="sqi-src">${srcs.map(([v, l], n) => `<option value="${n}">${esc(l)}</option>`).join('')}</select></label>
+    <div id="sqi-list"></div><p class="muted small">${t('fr.sq_import_note')}</p>`, [
+    { label: t('common.cancel'), onClick: closeModal },
+    { label: t('fr.sq_import_load'), primary: true, onClick: async () => {
+      const src = srcs[+$('#sqi-src').value][0], box = $('#sqi-list');
+      box.innerHTML = `<p class="muted">${t('common.working')}</p>`;
+      let r; try { r = await api('/api/squadron/pilots', { src }); } catch (e) { box.innerHTML = `<p class="msg block"><span>${errText(e)}</span></p>`; return; }
+      const ps = r.pilots.filter(p => !p.empty);
+      box.innerHTML = ps.length ? `<div class="stack">${ps.map((p, n) => `<label class="chk"><input type="radio" name="sqi-p" value="${p.i}" ${n ? '' : 'checked'}>
+        ${t('fr.pilot', { n: p.i + 1 })} · ${frRace(p.race)} · ${esc(RANKS[p.rank] || p.rank)} · ${tt('term.shiptype.' + p.ship_type)}</label>`).join('')}</div>` : `<p class="muted">${t('fr.sq_import_empty')}</p>`;
+      $('#modal-actions').innerHTML = '';
+      const add = (label, cls, fn) => { const b = document.createElement('button'); b.className = 'btn ' + cls; b.textContent = label; b.onclick = fn; $('#modal-actions').appendChild(b); };
+      add(rawT('common.cancel'), '', closeModal);
+      if (ps.length) add(rawT('common.preview'), 'primary', () => previewAndApply('fl', { op: 'sq_import', src, to,
+        i: +(document.querySelector('[name=sqi-p]:checked') || {}).value }, reloadSession));
+    } }]);
+}
+const frStatBars = (real, max) => ['damage', 'shield', 'hyperdrive', 'agile'].filter(k => real[k] != null)
+  .map(k => frBar(`${STAT_ICON[k]} ${t('real.' + k)}`, (+real[k]).toFixed(1), 100 * real[k] / Math.max(1, max[k] || real[k]), rawT('fr.bar_rel'))).join('');
+function frArchive(d) {
+  const used = d.archive.filter(a => !a.empty), max = {};
+  used.forEach(a => Object.entries(a.real || {}).forEach(([k, v]) => { max[k] = Math.max(max[k] || 0, v); }));
+  const ships = (newest(S.sess).ships || []).filter(x => x.model && x.type !== 'corvette');
+  const others = (newest(S.sess).ships || []).filter(x => x.model);
+  const storeBox = `<div class="card frstore"><h3>${t('fr.ar_store')}</h3>
+    <div class="row wrap"><label>${t('fr.ar_which')} <select id="ar-ship">${ships.map(x => `<option value="${x.index}">${esc(x.name || tt('term.shiptype.' + x.type))} (${tt('term.shiptype.' + x.type)})</option>`).join('')}</select></label>
+      <label>${t('fr.ar_cargo')} <select id="ar-cargo"><option value="lose">${t('fr.ar_cargo_lose')}</option>${others.map(x => `<option value="${x.index}">${t('fr.ar_cargo_to', { name: esc(x.name || tt('term.shiptype.' + x.type)) })}</option>`).join('')}</select></label>
+      <button class="btn small primary" id="ar-store" ${ships.length > 1 && used.length < d.archive.length ? '' : 'disabled'}>${t('fr.ar_store_btn')}</button></div>
+    <p class="muted small">${t('fr.ar_rules')}</p></div>`;
+  return `<p class="muted">${t('fr.ar_help', { n: used.length, max: d.archive.length })}</p>${storeBox}
+    ${used.length ? `<div class="frlist">${used.map(a => `<div class="card frg"><div class="frgh"><div class="frshipbox">${frShip(a.type)}</div><div>
+      <b>${esc(a.name || t('fr.unnamed'))}</b> ${frCls(a.cls)}
+      <div class="muted small">${t('fr.slot', { n: a.i + 1 })} · ${tt('term.shiptype.' + a.type)} · ${t('fr.tech_n', { n: a.tech })}</div></div></div>
+      ${Object.keys(a.real || {}).length ? `<div class="frsheet">${frStatBars(a.real, max)}</div>` : `<p class="muted small">${t('fr.ar_nostats')}</p>`}
+      <div class="row"><button class="btn small" data-artake="${a.i}">${t('fr.ar_take')}</button></div></div>`).join('')}</div>`
+      : `<p class="msg info"><span>${t('fr.ar_empty')}</span></p>`}`;
+}
+const FR_STATKEY = { Combat: 'combat', Exploration: 'exploration', Mining: 'mining', Diplomacy: 'diplomacy', FuelBurnRate: 'fuel_burn',
+  FuelCapacity: 'fuel_capacity', Speed: 'speed', ExtraLoot: 'extra_loot', Repair: 'repair', Invulnerable: 'invulnerable', Stealth: 'stealth' };
+const FR_STATS = ['combat', 'exploration', 'mining', 'diplomacy', 'speed', 'fuel_burn'];
+/* anillo de desempeño (opción C): % de eventos con éxito en el centro; verde ≥80, naranja 50–79, rojo <50 */
+function frRing(ok, bad) {
+  const tot = ok + bad, pct = tot ? Math.round(100 * ok / tot) : null, r = 15, C = 2 * Math.PI * r;
+  const col = pct == null ? '#5a6478' : pct >= 80 ? '#2ecc71' : pct >= 50 ? '#ff9f1a' : '#ff1f3d';
+  const good = tot ? C * ok / tot : 0;
+  return `<svg class="frring" viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="${r}" fill="none" stroke="${tot ? '#ff1f3d' : '#2a3247'}" stroke-width="5"/>
+    ${tot ? `<circle cx="20" cy="20" r="${r}" fill="none" stroke="${col}" stroke-width="5" stroke-dasharray="${good} ${C}" transform="rotate(-90 20 20)" stroke-linecap="${good >= C - 0.01 ? 'butt' : 'round'}"/>` : ''}
+    <text x="20" y="24" text-anchor="middle" font-size="11" font-weight="700" fill="${col}">${pct == null ? '—' : pct}</text></svg>`;
+}
+function frFrigates(d) {
+  const max = {};
+  d.frigates.forEach(g => FR_STATS.forEach(s => { max[s] = Math.max(max[s] || 0, Math.abs(g.stats[s] || 0)); }));
+  return `<p class="muted">${t('fr.fg_help')}</p><div class="frlist">${d.frigates.map(g => {
+    const tot = g.ok + g.failed, rate = tot ? Math.round(100 * g.ok / tot) : null;
+    const stats = FR_STATS.map(s => frBar(t('fr.stat.' + s), g.stats[s] ?? '—', 100 * Math.abs(g.stats[s] || 0) / Math.max(1, max[s]), rawT('fr.bar_rel'))).join('');
+    const traits = g.traits.map(x => `<span class="pill ${x.bad ? 'red' : x.primary ? 'orange' : 'green'}" title="${esc(x.stat ? rawT('fr.trait_tip', { stat: rawT('fr.stat.' + (FR_STATKEY[x.stat] || x.stat)), s: rawT('fr.str.' + x.strength) }) : x.id)}">${esc(x.name)}</span>`).join(' ');
+    const tip = rawT('fr.ring_tip', { ok: g.ok, bad: g.failed, rate: rate ?? '—', e: g.expeditions, dmg: g.damaged_times });
+    // la especialidad va como ícono (con su nombre al pasar el mouse); el nombre se puede cambiar con ✎
+    return `<div class="card frg"><div class="frgh"><span title="${esc(rawT('fr.fclass.' + g.cls))}">${frIco(FR_CLASSICON[g.cls] || 'frigate')}</span><div class="frgname">
+      <b>${esc(g.name || t('fr.frigate', { n: g.i + 1 }))}</b> ${frCls(g.grade)}
+      <button class="pencil" data-fgrename="${g.i}" title="${esc(rawT('fr.fg_rename'))}" aria-label="${esc(rawT('fr.fg_rename'))}">✎</button>
+      <div class="renamebar" data-fgrenamebar="${g.i}" hidden><input maxlength="42" value="${esc(g.name || '')}" placeholder="${esc(rawT('fr.fg_rename_ph'))}">
+        <button class="btn small primary" data-fgrenameok="${g.i}">${t('inv.rename_ok')}</button><button class="btn small" data-fgrenamecancel="${g.i}">${t('common.cancel')}</button></div>
+      <div class="muted small">#${g.i + 1} · ${frIco(FR_RACEICON[FR_FRIGATE_RACE[g.race]], 'frsi')} ${t('fr.frace.' + g.race)}
+      ${g.expedition != null ? ` · <span class="pill blue">${t('fr.on_exp', { n: g.expedition + 1 })}</span>` : ''}</div></div>
+      <span class="frringbox" title="${esc(tip)}">${frRing(g.ok, g.failed)}</span></div>
+      <div class="frsheet">${stats}</div>
+      <div class="small">${traits}</div></div>`;
+  }).join('')}</div>`;
+}
+function frExpeditions(d) {
+  if (!d.expeditions.length) return `<p class="msg info"><span>${t('fr.ex_none')}</span></p>`;
+  const name = i => { const g = d.frigates[i]; return g ? esc(g.name || t('fr.frigate', { n: i + 1 })) : '?'; };
+  // cada fragata: ícono de su especialidad y su número; nombre, clase y estado al pasar el mouse
+  const badge = (e, i) => { const g = d.frigates[i] || {}, st = e.destroyed.includes(i) ? 'red' : e.damaged.includes(i) ? 'warn' : '';
+    const tip = `${name(i)} · ${rawT('fr.fclass.' + g.cls)} ${g.grade || ''}${st ? ' · ' + rawT(st === 'red' ? 'fr.fg_destroyed' : 'fr.fg_damaged') : ''}`;
+    return `<span class="frfg ${st}" title="${esc(tip)}">${frIco(FR_CLASSICON[g.cls] || 'frigate', 'frsi')}<b>${i + 1}</b>${g.grade ? frCls(g.grade) : ''}</span>`; };
+  const ev = x => !x.done ? `<span class="frev wait" title="${esc(rawT('fr.ev_wait'))}">•</span>`
+    : `<span class="frev ${x.ok ? 'ok' : 'bad'}" title="${esc(rawT(x.ok ? 'fr.ev_ok' : 'fr.ev_bad', { k: rawT('fr.evk.' + x.id.replace(/_\d+$/, '')) }) + (x.intervention ? '\n' + rawT('fr.ev_int') : '') + (x.reward ? '\n' + x.reward : ''))}">${x.ok ? '✔' : '✖'}</span>`;
+  return `<p class="muted">${t('fr.ex_help')}</p><div class="frxgrid">${d.expeditions.map(e => {
+    const pct = e.events ? Math.round(100 * Math.min(e.next || 0, e.events) / e.events) : 0;
+    return `<div class="card frx"><div class="frgh">${frIco(FR_CLASSICON[e.cat] || 'room_fleet')}<div>
+      <b>${esc(e.name || t('fr.expedition', { n: e.i + 1 }))}</b>
+      <div class="muted small">${t('fr.fclass.' + e.cat)} · ${t('fr.dur.' + e.dur)} · ${t('fr.ex_start', { when: fmtDate(e.start) })}${e.pause ? ' · ' + t('fr.paused') : ''}</div></div></div>
+      <div class="frbar"><i style="width:${pct}%"></i></div>
+      <div class="small">${t('fr.ex_events', { n: Math.min(e.next || 0, e.events), total: e.events, ok: e.ok, bad: e.failed })}</div>
+      <div class="frevs">${(e.log || []).map(ev).join('')}</div>
+      <div class="small">${t('fr.ex_frigates')}:</div><div class="frfgs">${e.frigates.map(i => badge(e, i)).join('')}</div>
+      ${e.powerups.length ? `<div class="small">${t('fr.ex_powerups')}: ${e.powerups.map(p => esc(itemName(p))).join(', ')}</div>` : ''}</div>`;
+  }).join('')}</div><p class="muted small">${t('fr.ex_note')}</p>`;
+}
+/* personal: como Misiones (nombre del juego o el id cuando no tiene, etapa guardada, desenlaces juntos) */
+function frStaff(d) {
+  if (!d.staff.length) return `<p class="msg info"><span>${t('fr.st_none')}</span></p>`;
+  return `<div class="frlist wide">${d.staff.map(s => {
+    const rows = s.missions.map((m, i) => ({ ...m, i, progress: m.step, state: m.state }));
+    const open = rows.filter(m => m.state === 'stage' && !m.loop);
+    const grouped = misGrouped(rows);
+    const body = grouped.map(m => m.head ? `<tr class="mgroup"><td colspan="2"><b>${esc(m.head)}</b> <span class="muted small">· ${t('mis.same_title', { n: m.n })}</span></td></tr>`
+      : `<tr class="${m.part ? 'msub' : ''}"><td><div class="mname">${m.part ? `<span class="muted">↳ ${t('mis.part', { k: m.part, n: m.parts })}</span>` : m.title ? esc(m.title) : `<code class="mid">${esc(m.id)}</code>`}</div>${m.title ? `<div class="muted small">${m.sub ? esc(m.sub) + ' · ' : ''}<code>${esc(m.id)}</code></div>` : ''}</td>
+        <td>${m.loop ? `<span class="pill green">${t('fr.st_loop')}</span>` : misStateText(m)}</td></tr>`).join('');
+    return `<div class="card frg"><div class="frgh">${frIco(FR_STAFFICON[s.role])}<div><b>${t('fr.role.' + s.role)}</b>
+      <div class="muted small">${frIco(FR_RACEICON[s.race], 'frsi')} ${frRace(s.race)} · ${t('fr.st_open', { n: open.length, total: s.missions.length })}</div></div></div>
+      ${s.missions.length ? `<div class="mistable"><table><tbody>${body}</tbody></table></div>` : `<p class="muted small">${t('fr.st_nomis')}</p>`}</div>`;
+  }).join('')}</div>`;
+}
+/* refinadores: inactivo / trabajando / terminado, con lo que tienen dentro (comprobado en el juego, 29/nov) */
+const FR_RSTATE = { idle: ['⏸', 'gray'], working: ['⚙', 'orange'], done: ['✔', 'green'] };
+const frItem = x => `<span class="fritem" title="${esc(itemName(x.id))} ×${fmtN(x.amount)}">${itemIcon(x.id, x.id, `<b class="qty">${fmtN(x.amount)}</b>`)}</span>`;
+function frRefiners(d) {
+  if (!d.refiners.length) return `<p class="msg info"><span>${t('fr.rf_none')}</span></p>`;
+  return `<p class="muted">${t('fr.rf_help')}</p><div class="frlist">${d.refiners.map(r => {
+    const [ic, col] = FR_RSTATE[r.state];
+    return `<div class="card frg frref ${r.state}"><div class="frgh"><span class="frstate ${col}" title="${esc(rawT('fr.rf_' + r.state))}">${ic}</span><div>
+      <b>${t('fr.rf_n', { n: r.n })}</b> <span class="pill ${col}">${t('fr.rf_' + r.state)}</span>
+      ${r.last_done ? `<div class="muted small">${t('fr.rf_last', { when: fmtDate(r.last_done) })}</div>` : ''}</div></div>
+      <div class="frrefrow"><div><span class="muted small">${t('fr.rf_in')}</span><div class="fritems">${r.input.length ? r.input.map(frItem).join('') : '<span class="muted">—</span>'}</div></div>
+        <span class="frarrow">→</span><div><span class="muted small">${t('fr.rf_out')}</span><div class="fritems">${r.output ? frItem(r.output) : '<span class="muted">—</span>'}</div></div></div></div>`;
+  }).join('')}</div>`;
+}
+function frExtractor(d) {
+  const e = d.extractor;
+  if (!e) return `<p class="msg info"><span>${t('fr.ex2_none')}</span></p>`;
+  return `<p class="muted">${t('fr.ex2_help')}</p><div class="card frg">${e.items.map(x => frBar(`${itemIcon(x.id, x.id)} ${esc(itemName(x.id))}`,
+      `${fmtN(x.amount)} / ${fmtN(x.max)}`, 100 * x.amount / Math.max(1, x.max), '', x.amount > 0 ? 'good' : 'off')).join('')}
+    ${e.updated ? `<p class="muted small">${t('fr.ex2_updated', { when: fmtDate(e.updated) })}</p>` : ''}${frExtractorEstimate(e)}</div>
+    <p class="muted small">${t('fr.ex2_note')}</p>`;
+}
+/* estimación: los datos del juego dicen que cada casilla llega de 0 a 350 en 79200 s (22 h); la que se llena es la
+   del tipo de estrella del sistema actual, que la partida no guarda, así que se estima el aumento sin decir cuál */
+const EXTRACTOR_FILL_S = 79200;
+function frExtractorEstimate(e) {
+  if (!e.updated) return '';
+  const max = (e.items[0] || {}).max || 350, hours = Math.max(0, (Date.now() / 1000 - e.updated) / 3600);
+  const gain = Math.min(max, Math.round(hours * 3600 * max / EXTRACTOR_FILL_S)), rate = Math.round(max * 3600 / EXTRACTOR_FILL_S * 10) / 10;
+  return `<p class="msg info small"><span>${t('fr.ex2_est', { rate: fmtN(rate), h: fmtN(Math.round(hours * 10) / 10), gain: fmtN(gain), max: fmtN(max) })}</span></p>`;
+}
 async function viewSettlements() {
   const key = `${S.sess.slot}:${S.sess.changes.length}:${S.sess.dirty}`;
   if (!S.set || S.set.key !== key) {
@@ -1821,10 +2387,54 @@ async function viewSettlements() {
   if (!d.available) body = `<p class="msg warn"><span>${t('set.no_data')}</span></p>`;
   else if (!d.owner_found) body = `<p class="msg warn"><span>${t('set.no_owner')}</span></p>`;
   else if (!d.settlements.length) body = `<p class="msg info"><span>${t('set.none')}</span></p>`;
-  else body = d.settlements.map(setCard).join('');
+  else body = readyPanel(d.settlements) + d.settlements.map(setCard).join('');
   main.innerHTML = `<h1>${t('set.title')}</h1><p class="help">${t('set.help')}</p>${body}${d.available ? setRoute(d.route) : ''}`;
   main.scrollTop = top;
   setBind();
+  document.querySelectorAll('.lot.teach').forEach(el => { const go = () => teachLot(el.dataset.lotuid, +el.dataset.lot);
+    el.onclick = go; el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); go(); } }; });
+  document.querySelectorAll('[data-teachname]').forEach(b => b.onclick = () => teachLot(b.dataset.lotuid, +b.dataset.teachname));
+  document.querySelectorAll('[data-gotoset]').forEach(a => a.onclick = e => { e.preventDefault();
+    const el = document.querySelector(`.setcard[data-uid="${a.dataset.gotoset}"]`); el && el.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+}
+/* listo para recoger: mejoras y etapas cuyo temporizador del juego ya terminó, en todos los asentamientos */
+function readyPanel(list) {
+  const rows = [];
+  list.forEach(st => (st.lots || []).forEach(l => {
+    const name = lotName(l);
+    if (l.built && l.up && (l.ready || lotTimerDone(l))) rows.push([st, l, rawT('ready.upgrade', { lot: l.i + 1, name, to: l.up })]);
+    else if (l.building && l.stage_running && lotTimerDone(l)) rows.push([st, l, rawT('ready.stage', { lot: l.i + 1, name })]);
+  }));
+  const soon = [];
+  list.forEach(st => (st.lots || []).forEach(l => { if (l.ends && !lotTimerDone(l) && ((l.up && !l.ready) || l.stage_running)) soon.push([st, l]); }));
+  soon.sort((a, b) => a[1].ends - b[1].ends);
+  return `<div class="card readyp"><h2>✔ ${t('ready.title')}</h2>
+    ${rows.length ? `<ul class="readyl">${rows.map(([st, l, txt]) => `<li><a href="#" data-gotoset="${esc(st.uid)}"><b>${esc(st.name)}</b></a> · ${esc(txt)}</li>`).join('')}</ul>`
+      : `<p class="muted small">${t('ready.none')}</p>`}
+    ${soon.length ? `<p class="muted small">${t('ready.next')}</p><ul class="readyl soon">${soon.slice(0, 6).map(([st, l]) => `<li><a href="#" data-gotoset="${esc(st.uid)}">${esc(st.name)}</a> · ${esc(rawT('lot.n', { n: l.i + 1 }))} · ${esc(lotName(l))} · ${esc(rawT('lot.ends', { when: fmtDate(l.ends) }))}</li>`).join('')}</ul>` : ''}
+    <p class="muted small">${t('ready.note')}</p></div>`;
+}
+/* el jugador dice qué edificio hay en un lote (cuando el juego aún no lo nombró): así se calcula cuándo termina */
+/* nombre de un lote: el del juego si el jugador lo eligió; si no, el tipo de edificio */
+const lotName = l => {        // a type with a single name in the game (fishing pond, town centre…) needs no teaching
+  const only = l.type && ((S.set && S.set.data.names) || {})[l.type], tl = { en: 1, es: 2, ru: 3 }[S.state && S.state.settings.term_lang] || 1;
+  return l.name || (only && only.length === 1 ? only[0][tl] : l.type ? rawT('bld.' + l.type) : rawT('lot.unknown_type')); };
+function teachLot(uid, lot) {
+  const types = (S.set.data.types || []).slice().sort((a, b) => rawT('bld.' + a).localeCompare(rawT('bld.' + b)));
+  const st = S.set.data.settlements.find(x => x.uid === uid), l = st && st.lots[lot];
+  const names = S.set.data.names || {};
+  const opts = ty => `<option value="">${t('lot.teach_name_any')}</option>` + (names[ty] || []).map(([id, txt, up]) =>
+    `<option value="${esc(id)}" ${l && l.name_id === id ? 'selected' : ''}>${esc(txt)}${up ? ' ' + esc(rawT('lot.teach_upgraded')) : ''}</option>`).join('');
+  showModal(t('lot.teach_title', { n: lot + 1 }), `<p>${t('lot.teach_ask')}</p>
+    <label>${t('lot.teach_type')} <select id="lt-type"><option value="">${t('lot.teach_unknown')}</option>${types.map(x => `<option value="${esc(x)}" ${l && l.type === x ? 'selected' : ''}>${esc(rawT('bld.' + x))}</option>`).join('')}</select></label>
+    <label id="lt-namebox">${t('lot.teach_name')} <select id="lt-name"></select></label>
+    <p class="muted small">${t('lot.teach_note')}</p><p class="muted small">${t('lot.teach_name_note')}</p>`, [
+    { label: t('common.cancel'), onClick: closeModal },
+    { label: t('lot.teach_ok'), primary: true, onClick: async () => {
+      try { await api('/api/settlement/lot_type', { uid, lot, type: $('#lt-type').value || null, name: $('#lt-name').value || null }); } catch (e) { return toast(errText(e), true); }
+      closeModal(); S.set = null; viewSettlements(); } }]);
+  const sync = () => { const ty = $('#lt-type').value; $('#lt-name').innerHTML = opts(ty); $('#lt-namebox').hidden = !(names[ty] || []).length; };
+  $('#lt-type').onchange = sync; sync();
 }
 function setStat(x) {
   const pct = Math.round(x.norm * 100), cls = x.state === 'bad' ? 'bad' : x.state === 'good' ? 'good' : 'mid';
@@ -1857,10 +2467,31 @@ function classBadge(c, extra = '') {
 /* el temporizador del juego para la etapa o la mejora ya terminó (según la duración de ese tipo de edificio) */
 const lotTimerDone = l => !!(l.ends && Date.now() / 1000 >= l.ends);
 const lotEnds = l => l.ends ? ' · ' + rawT('lot.ends', { when: fmtDate(l.ends) }) : '';
+/* advisor plan: the next class upgrades of the lots Olympian knows, in order (debt first, then happiness) */
+function planHtml(st) {
+  const P = st.plan;
+  if (!P) return '';
+  const secs = v => { const h = Math.floor(v / 3600), m = Math.round((v % 3600) / 60); return h ? (m ? `${h} h ${m} min` : `${h} h`) : `${m} min`; };
+  const fx = d => Object.entries(d).filter(([k]) => k !== 'MaxPopulation').map(([k, [a, b]]) => {
+    const mid = (a + b) / 2, up = (k === 'Upkeep' || k === 'Sentinels') ? mid < 0 : mid > 0;
+    const v = a === b ? fmtN(a) : `${fmtN(a)}–${fmtN(b)}`;
+    return `<span class="${up ? 'good' : 'bad'}">${mid > 0 ? '+' : ''}${v} ${rawT('set.stat.' + k)}</span>`; }).join(' · ');
+  const nm = x => { const l = (st.lots || [])[x.lot] || { type: x.type };    // the game's full name once taught
+    return l.name || lotName(l) !== rawT('bld.' + l.type) ? esc(lotName(l)) : `${esc(lotName(l))} <button class="ibtn pencil" data-teachname="${x.lot}" data-lotuid="${esc(st.uid)}" title="${esc(rawT('lot.teach_name_tip'))}">✎</button>`; };
+  const rows = P.steps.map((x, n) => `<li><b>${n + 1}.</b> ${esc(rawT('lot.n', { n: x.lot + 1 }))} · ${nm(x)}:
+      ${classBadge(x.from, 'mini')} → ${classBadge(x.to, 'mini')}
+      <div class="small">${fx(x.fx)}</div>
+      <div class="muted small">${x.cost ? `${t('plan.needs')} ${fmtN(x.cost.n)} × ${esc(itemName(x.cost.id, x.cost.id))} · ` : ''}${t('plan.takes', { t: secs(x.secs) })}${P.phase === 'debt' ? ` · ${t('plan.net', { n: fmtN(x.net) })}` : ''}</div></li>`).join('');
+  return `<div class="setplan"><h3>${t('plan.title.' + P.phase)}</h3>
+    <p class="muted small">${t('plan.how.' + P.phase)}</p>
+    ${rows ? `<ol class="planlist">${rows}</ol>` : `<p class="small">${t(P.known ? 'plan.none' : 'plan.none_known')}</p>`}
+    ${P.busy.length ? `<p class="muted small">${t('plan.busy', { lots: P.busy.map(i => i + 1).join(', ') })}</p>` : ''}
+    <p class="msg info small"><span>🔬 ${t('plan.mapping', { known: P.known, built: P.built })}</span></p></div>`;
+}
 function lotGrid(st) {
   if (!st.lots) return '';
   const cells = st.lots.map(l => {
-    const name = l.type ? rawT('bld.' + l.type) : rawT('lot.unknown_type');
+    const name = lotName(l);
     let tip, cls = 'lot', inner;
     if (l.built) {
       tip = `${rawT('lot.n', { n: l.i + 1 })} · ${name} · ${rawT('lot.class', { c: l.cls })}`;
@@ -1879,16 +2510,31 @@ function lotGrid(st) {
       tip = `${rawT('lot.n', { n: l.i + 1 })} · ${rawT('lot.not_active')}${l.offered && l.type ? ' · ' + rawT('lot.offered', { name }) : ''}`;
       cls += ' off'; inner = '<span class="li">⬚</span>';
     }
-    return `<div class="${cls}" title="${esc(tip)}">${inner}</div>`;
+    const teachable = l.built || l.building;
+    if (teachable) tip += '\n' + rawT(l.type ? 'lot.teach_change' : 'lot.teach_hint');
+    return `<div class="${cls}${teachable ? ' teach' : ''}" title="${esc(tip)}" ${teachable ? `data-lotuid="${esc(st.uid)}" data-lot="${l.i}" tabindex="0" role="button"` : ''}>${inner}</div>`;
   }).join('');
   const n = st.lots.filter(l => l.built).length, rdy = st.lots.filter(l => l.ready || lotTimerDone(l)).length, up = st.lots.filter(l => (l.up && !l.ready) || l.building).length - st.lots.filter(l => !l.ready && lotTimerDone(l)).length, known = st.lots.filter(l => l.built && l.type).length;
   return `<div class="lotgrid">${cells}</div><p class="muted small">${t('lot.legend', { n, up, rdy, known })}</p>`;
+}
+/* la decisión pendiente: la solicitud con sus opciones, lo que hace cada una y cuál conviene (la que más ayuda
+   a las estadísticas en mal estado). Si la partida no dice cuál es, se muestran las posibles de ese tipo */
+function judgementHtml(p) {
+  if (!p.cases || !p.cases.length) return '';
+  const one = c => `<div class="jcase"><b>${esc(c.title)}</b>${c.question ? `<div>${esc(c.question)}</div>` : ''}${c.text ? `<div class="muted small">${esc(c.text)}</div>` : ''}
+    <ul class="jopts">${c.options.map((o, n) => `<li class="${c.best === n ? 'best' : ''}"><b>${esc(o.text)}</b>${c.best === n ? ` <span class="pill green small" title="${esc(rawT('set.j_best_tip'))}">★ ${t('set.j_best')}</span>` : ''}
+      <div class="small">${setPerkFx(o.fx)} ${o.perks.map(x => `<span class="fx ${x.neg ? 'neg' : 'pos'}" title="${esc(x.fx.length ? x.fx.map(f => rawT('set.stat.' + f[0])).join(', ') : '')}">${t(x.chance < 100 ? 'set.j_perk_chance' : 'set.j_perk', { name: esc(x.name), c: x.chance })}</span>`).join(' ')}
+      ${o.reward ? `<span class="fx pos">${t('set.j_reward')}</span>` : ''}${o.policy ? `<span class="fx">${t('set.j_policy')}</span>` : ''}${o.chained ? `<span class="fx">${t('set.j_chained')}</span>` : ''}
+      ${!o.fx.length && !o.perks.length && !o.reward && !o.policy && !o.chained ? `<span class="muted">${t('set.j_nothing')}</span>` : ''}</div></li>`).join('')}</ul></div>`;
+  return p.exact ? one(p.cases[0])
+    : `<details class="jmany"><summary>${t('set.j_maybe', { n: p.cases.length })}</summary>${p.cases.map(one).join('')}</details>`;
 }
 function setCard(st) {
   const sel = S.set.sel[st.uid] || new Set();
   const stats = st.stats.filter(x => SET_STATS.includes(x.key));
   const pend = st.pending ? `<div class="msg warn setpend"><span><b>${esc(st.pending.title || st.pending.type)}</b>
       ${st.pending.sub ? `<br>${esc(st.pending.sub)}` : ''}${st.pending.objective ? `<br><span class="muted small">${esc(st.pending.objective)}</span>` : ''}
+      ${judgementHtml(st.pending)}
       <br><span class="small">${t('set.pending_help')}</span>
       <br><button class="btn small" data-skip="${esc(st.uid)}">${t('set.skip')}</button></span></div>`
     : `<p class="muted small">${t('set.no_pending')}</p>`;
@@ -1917,7 +2563,7 @@ function setCard(st) {
     <div class="setgrid">
       <div><h3>${t('set.stats')}</h3>${stats.map(setStat).join('')}<p class="muted small">${t('set.stats_note')}</p>
         <h3>${t('set.pending')}</h3>${pend}${build}<h3>${t('set.production')}</h3>${prod}</div>
-      <div><h3>${t('lot.title')}</h3>${lotGrid(st)}<h3>${t('set.advisor')}</h3><ul class="advice">${adv}</ul></div>
+      <div><h3>${t('lot.title')}</h3>${lotGrid(st)}<h3>${t('set.advisor')}</h3><ul class="advice">${adv}</ul>${planHtml(st)}</div>
     </div>
     <details class="setperks" ${sel.size ? 'open' : ''}><summary>${t('set.perks', { n: st.perks.length, max: S.set.data.max_perks ?? '—' })}</summary>
       <table><thead><tr><th></th><th>${t('set.perk')}</th><th>${t('set.perk_kind')}</th><th>${t('set.perk_fx')}</th></tr></thead><tbody>${perks}</tbody></table>
@@ -1926,7 +2572,7 @@ function setCard(st) {
   </div>`;
 }
 function setRoute(route) {
-  const pill = r => r.state === 'stage' ? `<span class="pill blue" title="${esc(rawT('mis.stage_tip'))}">${t('mis.stage_saved', { p: r.progress })}</span>`
+  const pill = r => r.state === 'stage' ? `<span class="pill blue" title="${esc(rawT('mis.stage_tip', { p: r.progress }))}">${t('mis.stage_saved', { p: r.progress })}</span>`
     : `<span class="pill ${r.state === 'end' ? 'green' : 'gray'}">${t('set.route.' + r.state)}</span>`;
   const step = o => o ? `<div class="small">${esc(o.main)}</div>` : '';
   return `<h2>${t('set.routes')}</h2><p class="help">${t('set.routes_help')}</p><div class="card"><table class="setroute"><tbody>

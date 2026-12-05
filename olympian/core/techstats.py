@@ -250,11 +250,24 @@ class Grid:
             o = self._info.get(q)
             if not o or q in self.damaged or o[0] != base:
                 continue
-            if _child(stats, o[1]):
+            r = self._relation(stats, o[1])
+            if r == 1:
                 child += 1
-            elif _same(stats, o[1]):
+            elif r == 2:
                 same += 1
         return same, child
+
+    def _relation(self, a: list, b: list) -> int:
+        """1 = a is a child of b, 2 = same kind, 0 = neither. Cached: auto-sort asks it millions of times.
+        The cache keeps the two lists alive, so their ids cannot be reused while the entry exists."""
+        cache = self.__dict__.setdefault('_rel', {})
+        key = (id(a), id(b))
+        hit = cache.get(key)
+        if hit is not None and hit[0] is a and hit[1] is b:
+            return hit[2]
+        r = 1 if _child(a, b) else 2 if _same(a, b) else 0
+        cache[key] = (a, b, r)
+        return r
 
     def piece(self, xy, stat: str, adjacency: bool = True):
         """Value of one stat of the piece at xy: supercharged and (optionally) with its adjacency bonus."""
@@ -281,7 +294,7 @@ class Grid:
         it = gamedata.item(split_id(self.cells[xy])[0]) or {}
         return it.get('k') == 'proc' or bool(it.get('upgrade'))
 
-    def total(self, stat: str, base: str | None = None, base_adjacency: bool = True):
+    def total(self, stat: str, base: str | None = None, base_adjacency: bool = True, adjacency: bool = True):
         """Sum (or product / max) of one stat over the grid; base limits it to one technology family.
         base_adjacency=False: the base technology (not an upgrade) gets no adjacency bonus, as in the ship
         screen's Damage Potential (checked in game with four ships)."""
@@ -290,7 +303,7 @@ class Grid:
         for xy, (b, _s) in self._info.items():
             if base is not None and b != base or xy in self.damaged:
                 continue
-            v = self.piece(xy, stat, base_adjacency or self.is_upgrade(xy))
+            v = self.piece(xy, stat, adjacency and (base_adjacency or self.is_upgrade(xy)))
             if v is None:
                 continue
             tot = tot + v if k == 0 else tot * v if k in (1, 3) else max(tot, v)
@@ -527,8 +540,8 @@ def _seed_units(seed: int | None) -> tuple:
     return u1, u2
 
 
-def _final(grid: Grid, stat: str, base_values: dict, base: str | None = None, base_adjacency: bool = True):
-    return F(with_class(grid.total(stat, base, base_adjacency), stat, base_values))
+def _final(grid: Grid, stat: str, base_values: dict, base: str | None = None, adjacency: bool = True):
+    return F(with_class(grid.total(stat, base, adjacency=adjacency), stat, base_values))
 
 
 def _clamp01(v):
@@ -554,13 +567,16 @@ NORMS = (1500.0, 4000.0, 18000.0, 10000.0, 8500.0, 5000.0, 2000.0)
 
 
 def weapon_dps(grid: Grid, base_values: dict, w: dict):
-    """Damage per second the game credits one ship weapon with (0 when it is not installed)."""
+    """Damage per second the game credits one ship weapon with (0 when it is not installed).
+    Game 0x1417f39f0 / 0x1417f3cf0 ask the stat getter 0x1405b3500 for damage, rate, bullets and heat with
+    its 'no adjacency' flag set (supercharge and class bonus still apply); the laser damage (0x82) and the
+    range (cGcSpaceshipWeapons vtable +0xd0 = 0x1417f1f60) are asked without it, so they get adjacency."""
     sh = rules()['ship']
     fam = w['stat']
     if not w['projectile']:                                 # beam: phase beam (and the unused missile slot)
-        d = _final(grid, 'Ship_Weapons_Lasers_Damage', base_values, fam, False)
+        d = _final(grid, 'Ship_Weapons_Lasers_Damage', base_values, fam)
         dmg = F(max(1, int(d)) * sh['laser'][0])
-        heat = _final(grid, 'Ship_Weapons_Lasers_HeatTime', base_values, fam, False)
+        heat = _final(grid, 'Ship_Weapons_Lasers_HeatTime', base_values, fam, adjacency=False)
         if heat + F(sh['laser_downtime']) == 0:
             return F(0)
         v = heat / (heat + F(sh['laser_downtime'])) * (F(1) / F(sh['laser'][1])) * dmg
@@ -568,11 +584,11 @@ def weapon_dps(grid: Grid, base_values: dict, w: dict):
         if fam != 'Ship_Weapons_Lasers' and not grid.total('Ship_Weapons_Lasers_Damage', fam) > 0:
             return F(0)
         return v + v
-    dmg = _final(grid, 'Ship_Weapons_Guns_Damage', base_values, fam, False)
-    rate = _final(grid, 'Ship_Weapons_Guns_Rate', base_values, fam, False)
-    shots = _final(grid, 'Ship_Weapons_Guns_BulletsPerShot', base_values, fam, False)
-    heat = _final(grid, 'Ship_Weapons_Guns_HeatTime', base_values, fam, False)
-    rng = _final(grid, 'Ship_Weapons_Guns_Range', base_values, fam, False)
+    dmg = _final(grid, 'Ship_Weapons_Guns_Damage', base_values, fam, adjacency=False)
+    rate = _final(grid, 'Ship_Weapons_Guns_Rate', base_values, fam, adjacency=False)
+    shots = _final(grid, 'Ship_Weapons_Guns_BulletsPerShot', base_values, fam, adjacency=False)
+    heat = _final(grid, 'Ship_Weapons_Guns_HeatTime', base_values, fam, adjacency=False)
+    rng = _final(grid, 'Ship_Weapons_Guns_Range', base_values, fam)
     if not rng > 0:
         rng = F(F(w['speed_life'][0]) * F(w['speed_life'][1])) if w.get('speed_life') else F(sh['default_range'])
     reach = _clamp01(rng / F(sh['ref_range']))

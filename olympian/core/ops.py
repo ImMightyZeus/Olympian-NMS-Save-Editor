@@ -13,6 +13,7 @@ from pathlib import Path
 
 from . import jspan, safety
 from .coords import Address, galaxies, galaxy_name
+from .keys import Keys
 from .savefile import SaveFile, SaveFolder, files_of_slot, file_names, verify_pair
 
 
@@ -375,6 +376,65 @@ def plan_copy_slot(folder: SaveFolder, src_file_index: int, dest_slot: int, name
     plan.summary = msg('info', 'chg_copy', src_slot=src.slot, name=name or '-')
     plan.dest_slot = dest_slot
     plan.messages.append(msg('info', 'copy_reencrypt'))
+    return plan
+
+
+KEEP_BASES = ('FreighterBase', 'PlayerShipBase')      # the freighter, and the corvettes' build data (ships, not bases)
+
+
+def without_bases(raw: bytes) -> tuple[bytes, int, int]:
+    """A save going to another account loses every base but the freighter (and the corvettes, which the game also
+    keeps as "bases"), and the settlements its owner runs (user, 5 Dec). The kept entries stay byte for byte.
+    Returns (raw, bases removed, settlements removed)."""
+    k = Keys(obfuscated=b'"BaseContext"' not in raw)
+    doc = jspan.loads(raw)
+    psd = doc[k.s('BaseContext')][k.s('PlayerStateData')]
+    owners = {str(o[k.s(x)]) for o in (doc.get(k.s('CommonStateData')) or {}).get(k.s('UsedDiscoveryOwnersV2')) or []
+              if isinstance(o, dict) for x in ('UID', 'LID') if o.get(k.s(x))}
+    keep = {'PersistentPlayerBases': lambda b: str(((b.get(k.s('BaseType')) or {}).get(k.s('PersistentBaseTypes')))) in KEEP_BASES,
+            'SettlementStatesV2': lambda st: str((st.get(k.s('Owner')) or {}).get(k.s('UID'))) not in owners}
+    ed, gone = jspan.Editor(raw), []
+    for name, ok in keep.items():
+        path = k.path('BaseContext', 'PlayerStateData', name)
+        if not ed.has(path):
+            gone.append(0)
+            continue
+        span = ed.index.get(path)
+        items = jspan.arr_items(raw, span[0])
+        kept = [raw[a:b] for (a, b), v in zip(items, psd[k.s(name)]) if isinstance(v, dict) and ok(v)]
+        gone.append(len(items) - len(kept))
+        ed.replace(span, b'[' + b','.join(kept) + b']')
+    return ed.apply(), gone[0], gone[1]
+
+
+def plan_to_steam(folder: SaveFolder, srcs: list[SaveFile], dest_slot: int, source: str, strip: bool = False) -> Plan:
+    """Write another save (an Xbox slot or an imported one, kept in Steam form as slot 1: file 1 auto, file 2 manual)
+    into an EMPTY Steam slot: autosave to the odd file, manual save to the even one, each manifest made for its file."""
+    plan = Plan('to_steam', folder.path)
+    if not 1 <= dest_slot <= 15:
+        plan.messages.append(msg('block', 'slot_invalid'))
+        return plan
+    if not srcs:
+        plan.messages.append(msg('block', 'source_missing'))
+        return plan
+    taken = [n for fi in files_of_slot(dest_slot) for n in file_names(fi) if (folder.path / n).exists()]
+    if taken:
+        plan.messages.append(msg('block', 'to_steam_not_free', slot=dest_slot, files=', '.join(taken)))
+        return plan
+    _common_checks(plan, srcs)
+    by = {f.file_index: f for f in srcs}
+    for fi, want in zip(files_of_slot(dest_slot), (1, 2)):     # a missing half takes the other one, as the game would
+        src = by.get(want) or by.get(3 - want)
+        raw, nb, ns = without_bases(src.raw) if strip else (src.raw, 0, 0)
+        plan.changes.append(FileChange(fi, src, raw))
+    if strip:
+        plan.messages.append(msg('warn', 'bases_removed', bases=nb, settlements=ns))
+    name = srcs[0].meta.name or '-'
+    plan.messages.append(msg('info', 'to_steam_what', src=source, slot=dest_slot, name=name))
+    plan.messages.append(msg('info', 'copy_reencrypt'))
+    plan.messages.append(msg('warn', 'to_steam_untested'))
+    plan.summary = msg('info', 'chg_to_steam', src=source, name=name)
+    plan.dest_slot = dest_slot
     return plan
 
 

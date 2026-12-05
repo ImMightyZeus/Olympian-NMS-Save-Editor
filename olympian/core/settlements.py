@@ -20,6 +20,7 @@ player visited; those are never shown or touched.
 """
 from __future__ import annotations
 
+import html
 import json
 import os
 import re
@@ -44,7 +45,7 @@ IMG_WORDS = {'SLASH': '—', 'UNITSMALL': 'u', 'UNITS': 'u'}     # names of inli
 
 
 def _clean(t: str) -> str:
-    t = re.sub(r'%[A-Z_]+%', '…', t or '')
+    t = re.sub(r'%[A-Z0-9_]+%', '…', t or '')
     t = re.sub(r'\b(' + '|'.join(IMG_WORDS) + r')\b', lambda m: IMG_WORDS[m.group(1)], t)
     return re.sub(r'\s+', ' ', t).strip(' :')
 
@@ -63,6 +64,63 @@ def owner_ids(f: SaveFile) -> set[str]:
             if v:
                 out.add(str(v))
     return out
+
+
+UPGRADE_STAGE = {'C': 'Upgrade1', 'B': 'Upgrade2', 'A': 'Upgrade3'}     # next class: C->B, B->A, A->S
+NEXT_CLASS = {'C': 'B', 'B': 'A', 'A': 'S'}
+PLAN_STEPS = 8
+
+
+def _mid(rng) -> float:
+    return (rng[0] + rng[1]) / 2 if rng else 0
+
+
+def plan_steps(st: dict) -> dict:
+    """The advisor's plan for one settlement, from the game's own building data (what each building adds to the
+    stats with each class upgrade, what it costs and how long it takes).
+    While there is debt: the upgrades that raise production minus upkeep the most, one after another (an upgraded
+    lot offers its next class). Without debt: happiness first, then security (the Sentinels stat).
+    Only lots whose building type Olympian has learned enter the plan."""
+    sd = gamedata.settlement()
+    contrib, costs = sd.get('contrib') or {}, sd.get('costs') or {}
+    S = {x['key']: x['v'] for x in st['stats']}
+    phase = 'debt' if (S.get('Debt') or 0) > 0 else 'mood'
+
+    def gain(d):
+        if phase == 'debt':
+            return (_mid(d.get('Production')) - _mid(d.get('Upkeep')), 0)
+        return (_mid(d.get('Happiness')), -_mid(d.get('Sentinels')))      # sentinel alert: lower is better
+
+    known = [lot for lot in st['lots'] if lot.get('type') in contrib]
+    # next class each known lot can reach in the game: built, not upgrading now, below S
+    nxt = {lot['i']: lot['cls'] for lot in known
+           if lot['built'] and lot['cls'] in UPGRADE_STAGE and not lot['up'] and not lot['building']}
+    types = {lot['i']: lot['type'] for lot in known}
+    steps, net = [], (S.get('Production') or 0) - (S.get('Upkeep') or 0)
+    for _ in range(PLAN_STEPS):
+        best = None
+        for i, cls in nxt.items():
+            stage = UPGRADE_STAGE.get(cls)
+            d = contrib[types[i]].get(stage) or {}
+            g = gain(d)
+            if g > (0, 0) and (best is None or g > best[0]):
+                best = (g, i, cls, stage, d)
+        if not best:
+            break
+        g, i, cls, stage, d = best
+        net += _mid(d.get('Production')) - _mid(d.get('Upkeep'))
+        cost = costs.get(types[i], {}).get(stage)
+        bt = sd.get('build_times', {}).get(types[i]) or sd.get('build_time_default')
+        steps.append({'lot': i, 'type': types[i], 'from': cls, 'to': NEXT_CLASS[cls], 'fx': d,
+                      'cost': {'id': cost[0], 'n': cost[1]} if cost else None, 'secs': bt, 'net': round(net)})
+        if NEXT_CLASS[cls] in UPGRADE_STAGE:
+            nxt[i] = NEXT_CLASS[cls]
+        else:
+            del nxt[i]
+    return {'phase': phase, 'steps': steps, 'known': len(known),
+            'built': sum(1 for lot in st['lots'] if lot['built']),
+            'busy': [lot['i'] for lot in known if lot['up'] or lot['building']]}
+
 
 
 def owned(f: SaveFile) -> list[tuple[int, dict]]:
@@ -114,7 +172,7 @@ def perk_info(pid: str, lang: str, tl: str | None = None) -> dict:
             'generated': '%' in gamedata.text(p['n'], 'en')}
 
 
-def _pending(s: dict, k, lang: str) -> dict | None:
+def _pending(s: dict, k, lang: str, stats: list | None = None, names_lang: str = 'es') -> dict | None:
     jt = (s.get(k.s('PendingJudgementType')) or {}).get(k.s('SettlementJudgementType')) or 'None'
     if jt == 'None':
         return None
@@ -122,8 +180,43 @@ def _pending(s: dict, k, lang: str) -> dict | None:
     types = J.get('types') or []
     i = types.index(jt) if jt in types else -1
     pick = lambda f: _clean(gamedata.text(J[f][i], lang)) if i >= 0 and J.get(f) and J[f][i] else ''
+    custom = (s.get(k.s('PendingCustomJudgementID')) or '^').lstrip('^')
+    # the request itself: a custom one is saved by id; for the others the save keeps only the type, so every
+    # request of that type is listed (the game picks one of them when the player opens it)
+    JD = gamedata.settlement().get('judgements') or {}
+    one = (JD.get('custom') or {}).get(custom) if custom else None
+    cases = [one] if one else [x for x in JD.get('generic') or [] if x.get('type') == jt]
     return {'type': jt, 'title': pick('title'), 'sub': pick('sub'), 'text': pick('text'), 'objective': pick('objective'),
-            'custom': (s.get(k.s('PendingCustomJudgementID')) or '^').lstrip('^')}
+            'custom': custom, 'exact': bool(one), 'cases': [_case(c, lang, names_lang, stats or []) for c in cases]}
+
+
+def _jtext(d: dict, lang: str) -> str:
+    """A game sentence of a judgement in the interface language, without the game's colour tags."""
+    col = 'es' if lang.startswith('es') else 'ru' if lang.startswith('ru') else 'en'
+    t = html.unescape((d or {}).get(col) or (d or {}).get('en') or '')
+    return _clean(re.sub(r'<[^>]*>', '', t))
+
+
+def _case(c: dict, lang: str, names_lang: str, stats: list) -> dict:
+    """One possible request with its options, each option's effects and a suggestion: the option that helps the
+    settlement's stats in a bad state most (none when no option is clearly better)."""
+    sd = gamedata.settlement()
+    state = {x['key']: x['state'] for x in stats}
+    opts = []
+    for o in c.get('opts') or []:
+        fx = [[st, sg, *(((sd.get('strength') or {}).get(st) or {}).get(sg) or [None, None])] for st, sg in o.get('fx') or []]
+        # perks come with a chance (the game may give one or none); the game hides some of them in its dialog
+        perks = [(perk_info(pid, names_lang, lang), float(ch)) for pid, ch in o.get('perks') or []]
+        size = lambda sg: 3 if sg.endswith('Large') else 2 if sg.endswith(('Medium', 'Wide')) else 1
+        val = lambda st, sg: (1 if sg.startswith('Positive') else -1) * size(sg) * (2 if state.get(st) == 'bad' else 1)
+        score = sum(val(st, sg) for st, sg, *_r in fx) + sum(ch * val(st, sg) for p, ch in perks for st, sg, *_r in p['fx'])
+        opts.append({'text': _jtext(o.get('t'), lang), 'fx': fx, 'hidden': bool(o.get('hidden')),
+                     'perks': [{'name': p['name'] or p['base'], 'neg': p['neg'], 'fx': p['fx'], 'chance': round(ch * 100)} for p, ch in perks],
+                     'reward': o.get('reward'), 'chained': o.get('chained'), 'policy': o.get('policy'), 'score': score})
+    ranked = sorted(range(len(opts)), key=lambda n: -opts[n]['score'])
+    best = ranked[0] if len(ranked) > 1 and opts[ranked[0]]['score'] > 0 and opts[ranked[0]]['score'] - opts[ranked[1]]['score'] >= 1 else None
+    return {'title': _jtext(c.get('title'), lang), 'question': _jtext(c.get('q'), lang), 'text': _named(_jtext(c.get('d'), lang).strip('. …')),
+            'options': opts, 'best': best}
 
 
 def _building(s: dict, k, name: str, lang: str) -> dict | None:
@@ -227,14 +320,18 @@ def describe(files: list[SaveFile], lang: str = 'es', text_lang: str | None = No
         st = {'uid': _uid(s, k), 'index': i, 'name': name,
               'race': RACES.get((s.get(k.s('Race')) or {}).get(k.s('AlienRace')), 'unknown'),
               'population': s.get(k.s('Population')), 'stats': stats, 'perks': perks,
-              'pending': _pending(s, k, tl), 'last_judgement': s.get(k.s('LastJudgementTime')) or 0,
+              'pending': _pending(s, k, tl, stats, lang), 'last_judgement': s.get(k.s('LastJudgementTime')) or 0,
               'production': prod, 'building': _building(s, k, name, tl),
               'claimed': h.get(k.s('PlayerClaimedTime')) or 0, 'judgements_settled': h.get(k.s('JudgementsSettled')),
-              'lots': lots(s, k, _uid(s, k))}
+              'lots': _with_names(lots(s, k, _uid(s, k)), lang)}
         st['advice'] = advice(st, tl)
+        st['plan'] = plan_steps(st)
         out.append(st)
     return {'available': True, 'settlements': out, 'route': route(files, lang, tl), 'max_perks': sd.get('max_perks'),
-            'owner_found': bool(owner_ids(f)), 'max_population': sd.get('max_population')}
+            'owner_found': bool(owner_ids(f)), 'max_population': sd.get('max_population'),
+            'types': sorted(set((sd.get('buildings') or {})) | set((sd.get('build_times') or {}))),
+            'names': {t: [[n[0], n[2 if lang.startswith('es') else 3 if lang.startswith('ru') else 1] or n[1], n[4]] for n in v]
+                      for t, v in (sd.get('names') or {}).items()}}
 
 
 # ------------------------------------------------------------------------------- actions -------
@@ -372,6 +469,44 @@ def learn(uid: str, idx, cls: str) -> dict:
     return lots
 
 
+# shortcut: settlement.names and settlement.judgements were added to gamedata.json by a one-off extraction
+# (2/dec/2026); build_gamedata.py does not produce them yet, so add them there before the next full rebuild
+def building_names(btype: str | None) -> list:
+    """The game's names for a building type: [[text id, en, es, ru, upgraded 0/1], ...]. The game picks one of
+    them in code, so the save does not say which one a lot has: the player tells Olympian."""
+    return ((gamedata.settlement() or {}).get('names') or {}).get(btype or '') or []
+
+
+def teach(uid: str, idx: int, btype: str | None, name: str | None = None) -> bool:
+    """The player tells Olympian which building stands on a lot (when the game has not named it yet), so the
+    end of its timers can be worked out, and optionally its exact name in the game. btype None forgets it.
+    Kept with the settings, never in the save."""
+    types = (gamedata.settlement() or {}).get('buildings') or {}
+    if not LOTS_PATH or not uid or not isinstance(idx, int) or not 0 <= idx < 48 or (btype is not None and btype not in types):
+        return False
+    if name and name not in {n[0] for n in building_names(btype)}:
+        return False
+    lots = _load_lots()
+    mine = lots.setdefault(uid, {})
+    names = lots.setdefault('_names', {}).setdefault(uid, {})
+    if btype is None:
+        mine.pop(str(idx), None)
+        names.pop(str(idx), None)
+    else:
+        mine[str(idx)] = btype
+        if name:
+            names[str(idx)] = name
+        else:
+            names.pop(str(idx), None)
+    try:
+        tmp = LOTS_PATH.with_name(LOTS_PATH.name + '.tmp')
+        tmp.write_text(json.dumps(lots, indent=1), encoding='utf-8')
+        os.replace(tmp, LOTS_PATH)
+    except OSError:
+        return False
+    return True
+
+
 def lot_state(v: int) -> dict:
     v = v if isinstance(v, int) else 0
     if v == 0 or (v & 0x7F) != 0x7F:
@@ -405,7 +540,8 @@ def lots(s: dict, k, uid: str) -> list[dict]:
     stamps = s.get(k.s('LastBuildingUpgradesTimestamps')) or []
     nxt = s.get(k.s('NextBuildingUpgradeIndex'))
     ncls = (s.get(k.s('NextBuildingUpgradeClass')) or {}).get(k.s('BuildingClass')) or 'None'
-    known = learn(uid, nxt, ncls).get(uid, {})
+    all_lots = learn(uid, nxt, ncls)
+    known, names = all_lots.get(uid, {}), (all_lots.get('_names') or {}).get(uid, {})
     out = []
     for i in range(48):
         v = states[i] if i < len(states) else 0
@@ -416,9 +552,20 @@ def lots(s: dict, k, uid: str) -> list[dict]:
         # next stage waits for the player
         building = not st['built'] and (ts > 0 or bool(v & 0x02))
         out.append({'ends': _ends(known.get(str(i)), ts) if (st['up'] and not st['ready'] or building) else None,
-                    'i': i, **st, 'type': known.get(str(i)), 'since': ts if (st['up'] or building) and ts > 0 else None,
+                    'i': i, **st, 'type': known.get(str(i)),
+                    'name_id': names.get(str(i)) if names.get(str(i)) in {n[0] for n in building_names(known.get(str(i)))} else None,
+                    'since': ts if (st['up'] or building) and ts > 0 else None,
                     'building': building, 'stage_running': building and ts > 0,
                     'offered': i == nxt and ncls != 'None', 'raw': v})
+    return out
+
+
+def _with_names(out: list[dict], lang: str) -> list[dict]:
+    """The game's name of each lot the player named, in the content language (es*, ru, otherwise English)."""
+    col = 2 if lang.startswith('es') else 3 if lang.startswith('ru') else 1
+    for lot in out:
+        n = next((x for x in building_names(lot['type']) if x[0] == lot['name_id']), None)
+        lot['name'] = (n[col] or n[1]) if n else None
     return out
 
 

@@ -259,8 +259,19 @@ def _rechargeable(it: dict, k) -> bool:
     if known is True:
         return mx > 0 and 0 <= amount < mx
     if known is False:
-        return False
+        # hazard protection layers (cold, heat, toxic, radiation, underwater upgrades): the game data does not
+        # mark them chargeable, but the player refills them by hand (checked in game, 30/nov/2026)
+        return protection_layer(it[k.s('Id')]) and mx > 0 and 0 <= amount < mx
     return 0 < amount < mx
+
+
+HAZARD_LAYERS = {'T_COLDPROT', 'T_HOTPROT', 'T_TOX', 'T_RAD', 'T_UNW'}
+
+
+def protection_layer(item_id: str) -> bool:
+    """Exosuit upgrade that adds a layer against cold, heat, toxins, radiation or water."""
+    it = gamedata.item(item_id) or gamedata.item(gamedata.base_id(item_id)) or {}
+    return it.get('k') == 'proc' and it.get('template') in HAZARD_LAYERS
 
 
 def _group(item_id, t):
@@ -343,10 +354,10 @@ def _real_values(ship: dict, k) -> tuple[dict, dict, list]:
         seed = int(str(sd[1]), 16) if sd and sd[0] else None
         cls = str((ship[k.s('Inventory')].get(k.s('Class')) or {}).get(k.s('InventoryClass')) or 'C')
         kind = _SHIP_CLASS.get(ship_type(str(res.get(k.s('Filename')) or '')), 'Shuttle')
-        # corvettes: shield and hyperdrive match the game (user's two corvettes, 25/nov); damage potential and
-        # manoeuvrability do not yet (they likely count the corvette's built parts), so they are left out
+        # corvettes: shield, hyperdrive and damage potential match the game (user's two corvettes, 29/nov);
+        # manoeuvrability does not yet, so it is left out
         corvette = kind == 'Corvette'
-        d = None if corvette else techstats.damage_potential(grid, bsv, seed)
+        d = techstats.damage_potential(grid, bsv, seed)
         m = None if corvette else techstats.manoeuvrability(grid, bsv, kind, cls, seed)
         if d is not None:
             real['damage'] = round(d, 1)
