@@ -2,7 +2,7 @@
 
 <h1 align="center">Olympian NMS Save Editor</h1>
 
-<p align="center">A careful, visual save editor for <b>No Man's Sky</b> on Windows.<br>
+<p align="center">A careful, visual save editor for <b>No Man's Sky</b> on PC: Steam, GOG and Xbox / Game Pass.<br>
 Every change is previewed, verified byte by byte and written only after an automatic backup.</p>
 
 <p align="center"><a href="README.es.md">Leer en español</a> · <a href="README.ru.md">Читать на русском</a> · <a href="FAQ.md">FAQ</a> · <a href="CHANGELOG.md">Changelog</a></p>
