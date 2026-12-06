@@ -29,12 +29,13 @@ else -> RuntimeError and nothing is staged.
 """
 from __future__ import annotations
 import json
+import re
 
 import copy
 import secrets
 from functools import lru_cache
 
-from . import gamedata, jspan
+from . import gamedata, jspan, ships
 from .ops import FileChange, Plan, _common_checks, load_slot, manual_only, msg, ship_type
 from .savefile import SaveFile, SaveFolder, file_names
 
@@ -249,6 +250,7 @@ def describe(files: list[SaveFile], lang: str = 'es') -> dict:
                     'vname': vehicle_name(c['vehicle'], lang) if 'vehicle' in c else '', 'mt': c.get('mt'),
                     'active': bool(c.get('active')), 'blocked': c.get('blocked'),
                     'w': c['w'], 'h': c['h'], 'valid': sorted(c['valid'], key=lambda v: (v[1], v[0])),
+                    'sc': sorted(c.get('special') or (), key=lambda v: (v[1], v[0])),
                     'items': items, 'vals': _tech_values(items, c.get('special') or set())})
     meta = {}
     for c in out:
@@ -1047,6 +1049,52 @@ def _dup(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
     return True
 
 
+def _mt_copy(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
+    """Copy the technology of one multi-tool into another. Core technology stays as each tool has it: it is
+    what makes a tool what it is (the sentinel's Hijacked Laser, the Atlantid Runic Lens, the standard
+    Mining Beam, the damaged-slot parts of sentinel and broken tools), and the game does not let it move.
+    What the source brings replaces the same kind of technology in the target; the rest of the target stays."""
+    k = ie.k
+    src, dst = str(params.get('src')), str(params.get('dst'))
+    if src == dst or src not in ie.cont or dst not in ie.cont or \
+            {ie.cont[src]['kind'], ie.cont[dst]['kind']} != {'mttech'}:
+        plan.messages.append(msg('block', 'inv_mtcopy_bad'))
+        return False
+    sb, db = ie.box(src), ie.box(dst)
+    ie.totals_before = ie.totals({sb, db})
+    core = lambda p: bool((gamedata.item(gamedata.resolve(p[k.s('Id')]) or '') or {}).get('core'))
+    take = [(b, p) for b, p in sb.items if _type(p, k) == 'Technology' and not core(p)]
+    if not take:
+        plan.messages.append(msg('block', 'inv_mtcopy_none', src=_label(sb.c)))
+        return False
+    fams = {_family(gamedata.resolve(p[k.s('Id')]) or '') for _b, p in take}
+    delta: dict = {}
+    for j in sorted(range(len(db.items)), reverse=True):       # the target's own copy of those kinds goes
+        p = db.items[j][1]
+        if _type(p, k) == 'Technology' and not core(p) and _family(gamedata.resolve(p[k.s('Id')]) or '') in fams:
+            key = (p[k.s('Id')], 'Technology')
+            delta[key] = delta.get(key, 0) - p[k.s('Amount')]
+            db.take(j)
+    for b, p in take:
+        want = _xy(p, k)
+        to = want if want in db.c['valid'] and db.at(want) is None else _first_free(db, k)
+        if to is None:
+            plan.messages.append(msg('block', 'inv_mtcopy_full', dst=_label(db.c), n=len(take)))
+            return False
+        db.put([b, copy.deepcopy(p)])
+        db.set_xy(len(db.items) - 1, to)
+        key = (p[k.s('Id')], 'Technology')
+        delta[key] = delta.get(key, 0) + p[k.s('Amount')]
+    ie.totals_delta = {kk: v for kk, v in delta.items() if v}
+    nm = lambda r: gamedata.text((gamedata.item(r) or {}).get('name') or '', str(params.get('lang') or 'en')) or r
+    kept = sorted({nm(gamedata.resolve(p[k.s('Id')]) or '') for _b, p in sb.items if _type(p, k) == 'Technology' and core(p)})
+    for m in [msg('warn', 'inv_mtcopy_what', n=len(take), src=_label(sb.c), dst=_label(db.c))] + \
+             ([msg('info', 'inv_mtcopy_core', items=', '.join(kept))] if kept else []):
+        if m not in plan.messages:                     # once, not per file of the slot
+            plan.messages.append(m)
+    return True
+
+
 def _delete(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
     got = _item(ie, plan, params, tech=True)
     if not got:
@@ -1257,8 +1305,6 @@ def plan_grid(folder: SaveFolder, slot: int, cid: str, mode: str, files: list[Sa
 #     regular ships: Ship / AllShips / AllShipsExceptAlien tech and UP_ modules (sentinel ships also RobotShip);
 #     living ships: AlienShip / AllShips tech and UA_ modules (regular modules do not fit a living ship);
 #     corvettes: their technology is built with corvette parts, so it is not added here.
-SHIP_TECH = {'regular': {'Ship', 'AllShips', 'AllShipsExceptAlien'}, 'living': {'AlienShip', 'AllShips'}}
-SHIP_MODS = {'regular': ('UP_',), 'living': ('UA_',)}
 MODS_PER_FAMILY = 3                                 # the game takes up to three modules of one kind
 
 
@@ -1283,6 +1329,9 @@ def _templates() -> frozenset:
     return frozenset(v.get('template') for v in (d.get('items') or {}).values() if v.get('k') == 'proc' and v.get('template'))
 
 
+BROKEN_SLOT = re.compile(r'^(SHIP|WEAP)(SLOT|EASY|SENT)_DMG\d+$')   # BrokenSlotTech in the game's table
+
+
 def accepts(c: dict, rid: str) -> str | None:
     """None if inventory c accepts item rid (a real base id), else the reason code."""
     it = gamedata.item(rid)
@@ -1296,7 +1345,11 @@ def accepts(c: dict, rid: str) -> str | None:
     if c['kind'] in GRID_TECH:
         cats, prefix = GRID_TECH[c['kind']]
         if kind == 'tech':
-            return None if it.get('cat') in cats else 'inv_add_wrong_grid'
+            if it.get('cat') not in cats:
+                return 'inv_add_wrong_grid'
+            # core technology comes with the exosuit, freighter or multi-tool and the game never builds it
+            # (each multi-tool kind has its own: Mining Beam, Hijacked Laser, Runic Lens, damaged-slot parts)
+            return 'inv_add_core' if it.get('core') else None
         if kind == 'proc':
             stats = it.get('stats') or []
             return None if stats and stats[0].startswith(prefix) else 'inv_add_wrong_grid'
@@ -1304,14 +1357,16 @@ def accepts(c: dict, rid: str) -> str | None:
     sk = _ship_kind(c)
     if sk is None:
         return 'inv_add_corvette'
-    if kind == 'tech':
-        cats = SHIP_TECH[sk] | ({'RobotShip'} if c.get('ship_type') == 'interceptor' else set())
-        return None if it.get('cat') in cats else 'inv_add_wrong_ship'
-    if kind == 'proc':
-        stats = it.get('stats') or []
-        ok = rid.startswith(SHIP_MODS[sk]) and stats and stats[0].startswith('Ship_')
-        return None if ok else 'inv_add_wrong_ship'
-    return 'inv_add_not_tech'
+    if kind not in ('tech', 'proc'):
+        return 'inv_add_not_tech'
+    if BROKEN_SLOT.match(rid):            # what the game puts on a damaged slot; repairing it takes it away
+        return 'inv_add_broken'
+    # the same rule as copying modules and "Fix technology": what this kind of ship (standard, sentinel
+    # interceptor, living) can hold, by the game's technology category; unknown categories are not offered
+    if gamedata.tech_cat(rid) not in ships._TECH_OK[ships.tech_flavor(c.get('ship_type'))]:
+        return 'inv_add_wrong_ship'
+    stats = it.get('stats') or []
+    return None if kind == 'tech' or (stats and stats[0].startswith('Ship_')) else 'inv_add_wrong_ship'
 
 
 def tech_conflict(here: list[str], rid: str, roles: bool = True) -> tuple[str, str] | None:
@@ -1480,7 +1535,8 @@ def _arrange(ie: InvEdit, plan: Plan, params: dict, fname: str) -> bool:
 
 ACTIONS = {'arrange': _arrange, 'move': _move, 'sort': _sort, 'gather': _gather, 'gather_id': _gather_id, 'rename': _rename, 'move_many': _move_many,
            'split': _split, 'fill': _fill, 'dup': _dup, 'delete': _delete, 'delete_many': _delete_many, 'add': _add,
-           'repair': _repair, 'repair_all': _repair_all, 'recharge': _recharge, 'move_shape': _move_shape}
+           'repair': _repair, 'repair_all': _repair_all, 'recharge': _recharge, 'move_shape': _move_shape,
+           'mt_copy': _mt_copy}
 
 
 def plan_inventory(folder: SaveFolder, slot: int, action: str, params: dict | None = None,
@@ -1551,6 +1607,8 @@ def plan_inventory(folder: SaveFolder, slot: int, action: str, params: dict | No
     elif action == 'delete_many':
         last = next(m for m in reversed(plan.messages) if m['code'] == 'inv_delmany_what')
         plan.summary = msg('info', 'chg_inv_delete_many', count=last['p']['count'], n_inv=len(last['p']['invs']))
+    elif action == 'mt_copy':
+        plan.summary = msg('info', 'chg_inv_mt_copy', src=_label(byid[ids[0]]), dst=_label(byid[ids[1]]))
     elif action in ('repair_all', 'recharge'):
         last = next(m for m in reversed(plan.messages) if m['code'].endswith('_what'))
         plan.summary = msg('info', 'chg_inv_' + action, inv=_label(byid[ids[0]]), n=last['p']['n'])

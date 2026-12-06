@@ -20,7 +20,7 @@ from .core.coords import Address, galaxies, GLYPHS
 from .core.savefile import SaveFolder, default_roots, files_of_slot, file_names
 from .core.session import Session
 
-VERSION = '0.11.0-preview8'
+VERSION = '0.11.0'
 WEB = Path(__file__).resolve().parent / 'web'
 PLAN_TTL = 15 * 60
 
@@ -233,6 +233,12 @@ class App:
                 self._set_extra()
             save_settings(self.settings)
             return {'ok': True}
+        if route == '/api/pick' and method == 'POST':      # the system's "choose a folder / .zip" window
+            from .core import picker
+            try:
+                return {'path': picker.pick(str(body.get('kind') or 'folder'), str(body.get('start') or ''))}
+            except OSError:
+                return {'path': None, 'unavailable': True}
         if route == '/api/folder' and method == 'POST':
             p = Path(str(body.get('path', '')))
             if not p.is_dir() or not SaveFolder(p).file_indices():
@@ -345,7 +351,7 @@ class App:
             inv = body.get('inv')
             grid, valid, bsv, cid = autosort.from_save(v, str(inv) if inv else int(body.get('ship', -1)))
             if body.get('families'):                   # which technologies the grid holds (to choose priorities)
-                fams = autosort.families(grid)
+                fams = autosort.worth_supercharging(grid)
                 names = {b: next((i for i in [grid.cells[xy] for xy in fams[b]] if '#' not in i and not i.startswith('UT_')),
                                  grid.cells[fams[b][0]]) for b in fams}
                 n = autosort.supercharged_count(grid, valid)
@@ -422,6 +428,9 @@ class App:
                         report['xbox_error'] = str(e)          # the working copy keeps the change; Save again retries
                 return report
             report = ops.apply(plan)
+            for r in getattr(plan, 'xbox_ids', None) or []:      # own Xbox slots: into the wgs folder, read back
+                x = imported.export_xbox(settings_path().parent, r, safety.game_running())
+                report.setdefault('xbox', {'written': [], 'backup': x['backup']})['written'] += x['written']
             if plan.dest_slot and plan.summary:
                 try:
                     if report.get('backup'):
@@ -504,6 +513,11 @@ class App:
                                         safety.game_running())
             return out                       # an open working copy of that slot is refreshed (or refused) on its next save
         if route == '/api/xbox/share':                    # a Steam slot packed for Xbox on another PC
+            if body.get('root'):                          # or an own Xbox slot packed for Steam on another PC
+                if self.session and self._native() and self.session.dirty:
+                    raise PermissionError('session_dirty')
+                return imported.share_for_steam(base, str(body['root']), int(body.get('slot') or 0),
+                                                str(body.get('dest') or ''), self.settings.get('ui_lang') or 'es')
             return imported.share_for_xbox(str(self.own_folder().path), int(body.get('slot') or 0),
                                            str(body.get('dest') or ''), self.settings.get('ui_lang') or 'es')
         if route == '/api/xbox/open':
@@ -577,7 +591,8 @@ class App:
         f = self.folder()
         a = body.get('action')
         p = body.get('params', {})
-        if self.workspace and a in ('copy_slot', 'restore_to', 'delete_slot', 'ship_transfer', 'to_steam'):
+        if self.workspace and (a in ('copy_slot', 'restore_to', 'delete_slot', 'to_steam')
+                               or a == 'ship_transfer' and not self._native()):
             raise PermissionError('import_own_only')      # never mix another player's save with the player's own
         if self.workspace and self.session and self.session.readonly:
             raise PermissionError('import_readonly')
@@ -640,8 +655,20 @@ class App:
                                      int(p.get('dest_slot') or 0), source, strip=p.get('kind') != 'xbox')
         elif a == 'ship_transfer':
             s = self._session()
-            plan = ships.plan_ship_transfer(f, s.slot, int(p['ship']), [int(x) for x in p.get('dest_slots') or []],
-                                            bool(p.get('move')))
+            nat, wanted = self._native(), [int(x) for x in p.get('dest_slots') or []]
+            if nat:                       # own Xbox slots: each one through its working copy, written back after
+                base, root = settings_path().parent, nat['xbox']['root']
+                have = {int(x['slot']) for x in imported.native_slots(root).get('slots') or []}
+                ids = {d: imported.native_open(base, root, d)['id'] for d in wanted if d in have and d != nat['slot']}
+                plan = ships.plan_ship_transfer(f, s.slot, int(p['ship']), wanted, bool(p.get('move')),
+                                                dests={d: SaveFolder(imported.folder_of(base, r)) for d, r in ids.items()},
+                                                src_label=int(nat['slot']))
+                plan.xbox_ids = list(ids.values()) + ([nat['id']] if p.get('move') else [])
+                for r in plan.xbox_ids:
+                    for pb in imported.xbox_preview(base, r, safety.game_running())['problems']:
+                        plan.messages.append(ops.msg('block', pb))
+            else:
+                plan = ships.plan_ship_transfer(f, s.slot, int(p['ship']), wanted, bool(p.get('move')))
             if s.dirty:
                 plan.messages.append(ops.msg('block', 'ship_transfer_save_first'))
         else:

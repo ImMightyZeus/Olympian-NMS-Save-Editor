@@ -6,6 +6,7 @@ Levels: 'info' (what will change), 'ok', 'warn' (review), 'danger' (may break th
 from __future__ import annotations
 
 import json
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -14,7 +15,7 @@ from pathlib import Path
 from . import jspan, safety
 from .coords import Address, galaxies, galaxy_name
 from .keys import Keys
-from .savefile import SaveFile, SaveFolder, files_of_slot, file_names, verify_pair
+from .savefile import SaveFile, SaveFolder, files_of_slot, file_names, slot_of, verify_pair
 
 
 def msg(level: str, code: str, **p) -> dict:
@@ -27,6 +28,7 @@ class FileChange:  # noqa: D101
     source: SaveFile             # loaded file the bytes come from (for meta template / mtime guard)
     new_raw: bytes
     name: str | None = None      # new save name for the manifest (None = keep)
+    folder: Path | None = None   # written into another folder than the plan's (the player's own Xbox slots)
 
 
 @dataclass
@@ -407,6 +409,79 @@ def without_bases(raw: bytes) -> tuple[bytes, int, int]:
     return ed.apply(), gone[0], gone[1]
 
 
+OWNER_FIELDS = ('UID', 'LID', 'USN', 'PTK')
+
+
+def owner_of(raw: bytes) -> dict | None:
+    """The account that owns a save: {UID, LID, USN, PTK}, taken from one of its own bases (they carry the player
+    name too) or else from its list of identities. None for a save with neither."""
+    k = Keys(obfuscated=b'"BaseContext"' not in raw)
+    doc = jspan.loads(raw)
+    used = [o for o in (doc.get(k.s('CommonStateData')) or {}).get(k.s('UsedDiscoveryOwnersV2')) or [] if isinstance(o, dict)]
+    uids = {str(o.get(k.s('UID'))) for o in used if o.get(k.s('UID'))}
+    psd = doc[k.s('BaseContext')][k.s('PlayerStateData')]
+    for b in psd.get(k.s('PersistentPlayerBases')) or []:
+        o = b.get(k.s('Owner')) if isinstance(b, dict) else None
+        if isinstance(o, dict) and str(o.get(k.s('UID'))) in uids and o.get(k.s('USN')):
+            return {n: str(o.get(k.s(n)) or '') for n in OWNER_FIELDS}
+    return {n: str(used[0].get(k.s(n)) or '') for n in OWNER_FIELDS} if used else None
+
+
+def owner_msg(new: dict | None) -> dict:
+    return msg('info', 'owner_changed', name=new.get('USN') or new.get('UID')) if new else msg('warn', 'owner_unknown')
+
+
+def to_owner(raw: bytes, new: dict) -> tuple[bytes, int]:
+    """A save that changed account, made the new owner's (user, 6 Dec, "option 2"): the bases and settlements it
+    keeps (after a transfer to someone else: freighter and corvettes) get the new owner, who also goes first in the save's list of identities. The old owner stays in
+    that list and on every discovery, which are theirs. Everything else stays byte for byte.
+    Returns (raw, bases changed)."""
+    k = Keys(obfuscated=b'"BaseContext"' not in raw)
+    doc = jspan.loads(raw)
+    used = [o for o in (doc.get(k.s('CommonStateData')) or {}).get(k.s('UsedDiscoveryOwnersV2')) or [] if isinstance(o, dict)]
+    old = {str(o.get(k.s(x))) for o in used for x in ('UID', 'LID') if o.get(k.s(x))}
+    if not new or not new.get('UID') or new['UID'] in old:
+        return raw, 0                                             # same account, or nothing to put
+    ed, changed = jspan.Editor(raw), 0
+    own_re = re.compile(rb'"' + re.escape(k.s('Owner').encode()) + rb'":(\{[^{}]*\})')
+
+    def swap(m):
+        nonlocal changed
+        o = json.loads(m.group(1))
+        if str(o.get(k.s('UID'))) not in old:
+            return m.group(0)
+        changed += 1
+        o.update({k.s(n): new.get(n, '') for n in OWNER_FIELDS})
+        return m.group(0)[:m.start(1) - m.start(0)] + json.dumps(o, ensure_ascii=False, separators=(',', ':')).encode()
+    for name in ('PersistentPlayerBases', 'SettlementStatesV2'):     # kept bases and settlements (own transfers keep all)
+        path = k.path('BaseContext', 'PlayerStateData', name)
+        if ed.has(path):
+            span = ed.index.get(path)
+            ed.replace(span, own_re.sub(swap, raw[span[0]:span[1]]))
+    path = k.path('CommonStateData', 'UsedDiscoveryOwnersV2')
+    if ed.has(path) and used:
+        span = ed.index.get(path)
+        first = dict(used[0])
+        first.update({k.s('UID'): new['UID'], k.s('PTK'): new.get('PTK', '')})
+        body = raw[span[0] + 1:span[1] - 1].strip()
+        ed.replace(span, b'[' + json.dumps(first, ensure_ascii=False, separators=(',', ':')).encode() + (b',' + body if body else b'') + b']')
+    return ed.apply(), changed
+
+
+def folder_owner(folder: SaveFolder, skip_slot: int = 0) -> dict | None:
+    """The owner of a Steam folder, read from its most recent save (None when it has none)."""
+    found = [(folder.path / file_names(fi)[0], fi) for fi in range(1, 31) if slot_of(fi) != skip_slot]
+    found = sorted(((p.stat().st_mtime, fi) for p, fi in found if p.is_file()), reverse=True)
+    for _t, fi in found[:3]:
+        try:
+            o = owner_of(folder.file(fi).load().raw)
+        except Exception:                                  # a damaged file: try the next one
+            continue
+        if o:
+            return o
+    return None
+
+
 def plan_to_steam(folder: SaveFolder, srcs: list[SaveFile], dest_slot: int, source: str, strip: bool = False) -> Plan:
     """Write another save (an Xbox slot or an imported one, kept in Steam form as slot 1: file 1 auto, file 2 manual)
     into an EMPTY Steam slot: autosave to the odd file, manual save to the even one, each manifest made for its file."""
@@ -423,12 +498,15 @@ def plan_to_steam(folder: SaveFolder, srcs: list[SaveFile], dest_slot: int, sour
         return plan
     _common_checks(plan, srcs)
     by = {f.file_index: f for f in srcs}
+    new = folder_owner(folder, dest_slot)
     for fi, want in zip(files_of_slot(dest_slot), (1, 2)):     # a missing half takes the other one, as the game would
         src = by.get(want) or by.get(3 - want)
         raw, nb, ns = without_bases(src.raw) if strip else (src.raw, 0, 0)
+        raw, _n = to_owner(raw, new) if new else (raw, 0)
         plan.changes.append(FileChange(fi, src, raw))
     if strip:
         plan.messages.append(msg('warn', 'bases_removed', bases=nb, settlements=ns))
+    plan.messages.append(owner_msg(new))
     name = srcs[0].meta.name or '-'
     plan.messages.append(msg('info', 'to_steam_what', src=source, slot=dest_slot, name=name))
     plan.messages.append(msg('info', 'copy_reencrypt'))
@@ -705,8 +783,12 @@ def apply(plan: Plan) -> dict:
     for c in plan.changes:  # nothing changed on disk since the preview?
         if c.source.changed_on_disk():
             raise RuntimeError('changed_on_disk')
-    names = sorted({n for c in plan.changes for n in file_names(c.target_index)})
-    report['backup'] = str(safety.backup(folder, names, plan.action))
+    by_folder: dict = {}                                    # a change may target another folder (own Xbox slots)
+    for c in plan.changes:
+        by_folder.setdefault(Path(c.folder or folder), set()).update(file_names(c.target_index))
+    for d, names in by_folder.items():
+        b = str(safety.backup(d, sorted(names), plan.action))
+        report['backup'] = report['backup'] or b
     built = []
     for c in plan.changes:
         hg, mf = c.source.build(c.new_raw, meta_index=c.target_index + 1, name=c.name)
@@ -716,10 +798,11 @@ def apply(plan: Plan) -> dict:
         built.append((c, hg, mf))
     for c, hg, mf in built:
         hg_name, mf_name = file_names(c.target_index)
-        safety.atomic_write(folder / hg_name, hg)
-        safety.atomic_write(folder / mf_name, mf)
+        d = Path(c.folder or folder)
+        safety.atomic_write(d / hg_name, hg)
+        safety.atomic_write(d / mf_name, mf)
         report['written'] += [hg_name, mf_name]
-        again = SaveFile(folder, c.target_index).load()  # re-read from disk, exactly like the game
+        again = SaveFile(d, c.target_index).load()  # re-read from disk, exactly like the game
         ok = again.raw == c.new_raw and again.meta.size_decompressed == len(c.new_raw)
         report['verified'].append({'file': hg_name, 'ok': ok})
         if not ok:

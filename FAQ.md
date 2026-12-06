@@ -66,7 +66,7 @@ A way to change a single text, number or yes/no value by hand. It keeps the valu
 They are items the current game data doesn't know (usually from a newer game version) or procedural items whose name the game generates at run time. They are still moved and kept correctly.
 
 ### Does it work with Xbox / Game Pass, PlayStation or Switch saves?
-Steam and GOG saves open directly. Game Pass for PC works through *Imported saves*: import the `wgs` folder, edit, and send it back with *Export for its owner → Xbox / Game Pass* (with the game closed; the folder is backed up first). Console saves (PlayStation, Xbox, Switch): no.
+Steam and GOG saves open directly, and so do Xbox / Game Pass for PC saves (from Start, choosing Xbox): edit them, copy, delete and restore a slot, move ships between them. A Steam save can go into a free Xbox slot on the same PC, and either kind can be packed in a folder for the other platform on another PC (with the game closed; the save folder is backed up first). A save that changes account keeps only the freighter and the corvettes, and the receiving account becomes their owner. Console saves (PlayStation, Xbox console, Switch): no.
 
 ### Can I get banned for editing my save?
 Olympian only edits local save files. No Man's Sky has no known bans for save editing, but in multiplayer other players see what you bring, so use common sense.

@@ -66,7 +66,7 @@ Una forma de cambiar a mano un solo texto, número o sí/no. Mantiene el tipo de
 Son objetos que los datos actuales no conocen (normalmente de una versión más nueva del juego) u objetos procedurales cuyo nombre genera el juego al jugar. Igual se mueven y se conservan bien.
 
 ### ¿Funciona con partidas de Xbox / Game Pass, PlayStation o Switch?
-Steam y GOG se abren directamente. Game Pass para PC, a través de *Partidas importadas*: importas la carpeta `wgs`, editas y la devuelves con *Exportar para su dueño → Xbox / Game Pass* (con el juego cerrado; antes se respalda la carpeta). Partidas de consola (PlayStation, Xbox, Switch): no.
+Steam y GOG se abren directamente, y también las de Xbox / Game Pass para PC (desde Inicio, eligiendo Xbox): editarlas, copiar, eliminar y restaurar un slot, mover naves entre ellas. Una partida de Steam puede ir a un slot libre de Xbox en el mismo PC, y cualquiera de las dos se puede empaquetar en una carpeta para la otra plataforma en otro PC (con el juego cerrado; antes se respalda la carpeta de partidas). Una partida que cambia de cuenta conserva solo el carguero y las corbetas, y la cuenta que la recibe pasa a ser su dueña. Partidas de consola (PlayStation, Xbox de consola, Switch): no.
 
 ### ¿Me pueden banear por editar mi partida?
 Olympian solo edita archivos locales. No se conocen baneos en No Man's Sky por editar partidas, pero en multijugador los demás ven lo que llevas, así que usa el sentido común.

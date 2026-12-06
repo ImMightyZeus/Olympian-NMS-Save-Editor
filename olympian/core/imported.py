@@ -385,20 +385,53 @@ SHARE = {
 }
 
 
+SHARE_STEAM = {
+    'es': ("Partida de No Man's Sky de Xbox / Game Pass preparada por Olympian NMS Save Editor para llevarla a Steam ({label}).\n\n"
+           "En la PC con el juego de Steam:\n"
+           "1. Cierra No Man's Sky.\n"
+           "2. Abre Olympian, ve a Inicio → Partidas de otros jugadores → Importar, y elige esta carpeta.\n"
+           "3. En la tarjeta de la partida importada pulsa «A Steam…» y elige un slot libre.\n"
+           "4. Abre el juego y carga la partida."),
+    'en': ("No Man's Sky save from Xbox / Game Pass prepared by Olympian NMS Save Editor to take it to Steam ({label}).\n\n"
+           "On the PC with the Steam game:\n"
+           "1. Close No Man's Sky.\n"
+           "2. Open Olympian, go to Start → Other players' saves → Import, and choose this folder.\n"
+           "3. On the card of the imported save press \"To Steam…\" and choose a free slot.\n"
+           "4. Start the game and load the save."),
+    'ru': ("Сохранение No Man's Sky из Xbox / Game Pass, подготовленное Olympian NMS Save Editor для переноса в Steam ({label}).\n\n"
+           "На ПК с игрой Steam:\n"
+           "1. Закрой No Man's Sky.\n"
+           "2. Открой Olympian: Начало → Сохранения других игроков → Импорт, и выбери эту папку.\n"
+           "3. На карточке импортированного сохранения нажми «В Steam…» и выбери свободный слот.\n"
+           "4. Запусти игру и загрузи сохранение."),
+}
+
+
+def share_for_steam(base: Path, rootdir: str, slot: int, dest: str, lang: str = 'es') -> dict:
+    """One of the player's own Xbox slots (its working copy, refreshed from the wgs folder) written as Steam
+    slot 1 into a new subfolder of `dest`, with the steps to take it into Steam on another PC."""
+    i = native_open(base, rootdir, int(slot))
+    return _share(folder_of(base, i['id']), 1, dest, Path(rootdir), lang, SHARE_STEAM, 'Olympian_to_Steam_')
+
+
 def share_for_xbox(own_folder: str, slot: int, dest: str, lang: str = 'es') -> dict:
     """One of the player's own Steam slots, as saved on disk, written as slot 1 into a new subfolder of `dest`
     (never the save folder itself), with the steps to take it into Xbox / Game Pass on another PC."""
+    return _share(Path(own_folder), slot, dest, Path(own_folder), lang, SHARE, 'Olympian_to_Xbox_')
+
+
+def _share(src_folder: Path, slot: int, dest: str, keep_out: Path, lang: str, texts: dict, prefix: str) -> dict:
     if not 1 <= int(slot) <= 15:
         raise ValueError('slot_invalid')
     d = Path(str(dest).strip().strip('"'))
     if not d.is_dir():
         raise FileNotFoundError('export_dest')
-    own = Path(own_folder).resolve()
+    own = keep_out.resolve()                             # never inside a folder the game reads
     if d.resolve() == own or own in d.resolve().parents:
         raise PermissionError('export_own_folder')
     files = []
     for n, fi in enumerate(files_of_slot(int(slot)), 1):
-        f = SaveFile(Path(own_folder), fi)
+        f = SaveFile(src_folder, fi)
         if f.exists():
             f.load()
             files.append((n, f))
@@ -406,14 +439,14 @@ def share_for_xbox(own_folder: str, slot: int, dest: str, lang: str = 'es') -> d
         raise LookupError('source_missing')
     label = files[-1][1].meta.name or f'Slot {slot}'
     safe = re.sub(r'[^\w\- ]+', '', label).strip().replace(' ', '_')[:40] or 'save'
-    out = d / f'Olympian_to_Xbox_{safe}_{time.strftime("%Y%m%d_%H%M%S")}'
+    out = d / f'{prefix}{safe}_{time.strftime("%Y%m%d_%H%M%S")}'
     out.mkdir()
     names = []
     for n, f in files:
         _write_pair(out, n, f.raw, f.meta)
         names += list(file_names(n))
-    lang = lang if lang in SHARE else 'en'
-    (out / ('LEEME.txt' if lang == 'es' else 'README.txt')).write_text(SHARE[lang].format(label=label), encoding='utf-8')
+    lang = lang if lang in texts else 'en'
+    (out / ('LEEME.txt' if lang == 'es' else 'README.txt')).write_text(texts[lang].format(label=label), encoding='utf-8')
     return {'folder': str(out), 'files': names}
 
 
@@ -652,6 +685,27 @@ def xbox_deleted(rootdir: str) -> list[int]:
     return sorted(n for n, v in st.items() if v == {True})
 
 
+def xbox_owner(rootdir: str, skip: int = 0) -> dict | None:
+    """The owner of an Xbox account, read from one of its own slots (None when it has none or none can be read)."""
+    try:
+        src = Source(str(_known_root(rootdir)))
+    except Exception:
+        return None
+    try:
+        for slot in sorted(_xbox_files(_known_root(rootdir))):
+            if slot == skip:
+                continue
+            for _fi, raw, _m in src.raws(slot):
+                o = ops.owner_of(raw)
+                if o:
+                    return o
+    except Exception:                                   # unreadable slot: no owner known, the caller says so
+        return None
+    finally:
+        src.close()
+    return None
+
+
 def xbox_slot_op(base: Path, rootdir: str, op: str, params: dict, game_running) -> dict:
     """op 'restore' {backup, slot}: that slot as it was in a backup; op 'copy' {src, dst}: one slot over another;
     op 'delete' {slot}: both containers of a slot go (a backup of the whole folder first)."""
@@ -691,8 +745,10 @@ def xbox_slot_op(base: Path, rootdir: str, op: str, params: dict, game_running) 
             raise PermissionError('xbox_slot_not_free')
         steam = Path(str(params.get('steam_folder') or ''))
         pairs, removed = {}, {}
+        removed['owner'] = new = xbox_owner(rootdir, skip=dst_slot)    # the Xbox account's own name and IDs
         for name, raw, meta in _xbox_pairs(steam, dst_slot, slot):
             raw, removed['bases'], removed['settlements'] = ops.without_bases(raw)
+            raw, _n = ops.to_owner(raw, new) if new else (raw, 0)
             pairs[name[len(f'Slot{dst_slot}'):]] = X.pack_save(raw, meta)
     else:
         raise LookupError(op)

@@ -1792,7 +1792,7 @@ def test_teach_lot_with_game_name(folder, tmp_path):
         assert lot('es')['name'] == 'Unidad de extracción de minerales'
         assert ST2.teach(uid, 40, 'Settlement_Factory')                    # type only: the name goes
         assert lot('en')['name'] is None
-        assert ST2.teach(uid, 40, None) and lot('en')['type'] is None
+        assert ST2.teach(uid, 40, None) and lot('en')['type'] != 'Settlement_Factory'   # back to what the game works out
     finally:
         ST2.LOTS_PATH = None
 
@@ -3017,3 +3017,195 @@ def test_save_for_another_account_keeps_only_freighter_and_corvettes(folder):
     assert types.count('FreighterBase') == before.count('FreighterBase')
     assert len(psd[k.s('SettlementStatesV2')]) == len(f.psd()[k.s('SettlementStatesV2')]) - ns
     assert ops.without_bases(raw)[1:] == (0, 0)                      # nothing left to remove
+
+
+def test_install_lists_follow_what_each_grid_can_hold():
+    """Ships: only what that kind of ship holds (the same rule as copying modules and Fix technology); exosuit,
+    freighter and multi-tool grids: their own category and never core technology."""
+    from olympian.core import inventories as I
+    ok = lambda kind, t, rid: I.accepts({'kind': kind, 'ship_type': t}, rid) is None
+    assert ok('shiptech', 'exotic', 'HYPERDRIVE') and not ok('shiptech', 'exotic', 'HYPERDRIVE_ROBO')
+    assert ok('shiptech', 'interceptor', 'HYPERDRIVE_ROBO') and not ok('shiptech', 'interceptor', 'HYPERDRIVE')
+    assert ok('shiptech', 'living', 'WARP_ALIEN') and not ok('shiptech', 'living', 'UP_HYP3')
+    assert ok('shiptech', 'interceptor', 'UP_HYP3') and not ok('shiptech', 'corvette', 'UP_HYP3')
+    for rid in ('LASER', 'SENT_LASER', 'ATLAS_LASER', 'WEAPSENT_DMG1'):
+        assert I.accepts({'kind': 'mttech'}, rid) == 'inv_add_core'
+    assert ok('mttech', None, 'BOLT') and ok('suittech', None, 'UT_TRANSLATE1') and ok('freightertech', None, 'F_HDRIVEBOOST1')
+    assert I.accepts({'kind': 'suittech'}, 'JET1') == 'inv_add_core'
+    assert I.accepts({'kind': 'shiptech', 'ship_type': 'exotic'}, 'SHIPSLOT_DMG3') == 'inv_add_broken'   # damaged-slot parts
+
+
+def test_copy_multitool_technology_keeps_each_core(folder):
+    """Multi-tool -> multi-tool: everything but core technology goes; the target keeps its own core."""
+    from olympian.core import inventories as I, gamedata as GD
+    files = ops.load_slot(folder, 1)
+    mts = [c for c in I.describe(files, 'en')['containers'] if c['kind'] == 'mttech' and not c.get('blocked')]
+    core = lambda i: bool((GD.item(GD.resolve(i) or '') or {}).get('core'))
+    src = next((c for c in mts if any(it[5] == 'Technology' and not core(it[2]) for it in c['items'])), None)
+    dst = next((c for c in mts if src and c['id'] != src['id']), None)
+    if not (src and dst):
+        pytest.skip('needs two multi-tools, one with non-core technology')
+    p = I.plan_inventory(folder, 1, 'mt_copy', {'src': src['id'], 'dst': dst['id']}, files=files)
+    if p.blocked:
+        assert any(m['code'] == 'inv_mtcopy_full' for m in p.messages)
+        return
+    new = []
+    for f, c in zip(files, p.changes):
+        v = _copy.copy(f)
+        v.raw, v._json, v._keys = c.new_raw, None, (None, None)
+        new.append(v)
+    after = {c['id']: c for c in I.describe(new, 'en')['containers']}[dst['id']]
+    ids = lambda c, pred: sorted(it[2] for it in c['items'] if it[5] == 'Technology' and pred(it[2]))
+    assert ids(after, core) == ids(dst, core)                                  # the target's core stays
+    assert set(ids(src, lambda i: not core(i))) <= set(ids(after, lambda i: True))   # the rest arrives
+
+
+def test_settlement_lots_and_names_as_the_game_works_them_out():
+    """The game stores neither the building of each lot nor its name: both come from the settlement's seed and
+    its cluster layout. Checked against a real settlement: the seed the game saved for the lot it offers, and
+    the names seen in game (Ore Extraction Unit, Dance Lounge, Fishing Pond, Water Tower)."""
+    from olympian.core import settlements as S
+    lay = S.gamedata.settlement()['layouts']['SETTLEMENT#1']
+    c = S.cluster(0xB87EB315EAB52CA9, lay)
+    assert c[8] == ('Settlement_Tower', 0xDC1DE591325A9A08)                 # NextBuildingUpgradeSeedValue
+    names = {n[0]: n[1] for v in S.gamedata.settlement()['names'].values() for n in v}
+    got = {i: names.get(S.name_id(*c[i], False)) for i in (29, 14, 10, 8)}
+    assert got == {29: 'Ore Extraction Unit', 14: 'Dance Lounge', 10: 'Fishing Pond', 8: 'Water Tower'}
+
+
+def test_ship_moves_between_own_xbox_slots(folder, tmp_path, monkeypatch):
+    """Game Pass: a ship copied or moved into another slot of the same Xbox account goes through that slot's working
+    copy and back into the wgs folder (backup first, read back)."""
+    from olympian.core import imported as I, ships as SH
+    files = ops.load_slot(folder, 1)
+    if len(files) != 2:
+        pytest.skip('needs both files of slot 1')
+    acc = _wgs_two_slots(tmp_path / 'wgs', files)
+    monkeypatch.setenv('OLYMPIAN_XBOX_ROOTS', str(tmp_path / 'wgs'))
+    base = tmp_path / 'appdata'
+    base.mkdir()
+    root = I.native_roots()[0]['root']
+    src, dst = I.native_open(base, root, 1), I.native_open(base, root, 2)
+    sf = SaveFolder(I.folder_of(base, src['id']))
+    k = files[0].keys
+    owned = files[0].psd()[k.s('ShipOwnership')]
+    ship = next(i for i, s in enumerate(owned) if i != files[0].psd()[k.s('PrimaryShip')] and s[k.s('Resource')][k.s('Filename')]
+                and SH.ship_type(s[k.s('Resource')][k.s('Filename')]) != 'corvette' and not SH._cc_used(files[0].psd(), k, i))
+    free_before = sum(not s[k.s('Resource')][k.s('Filename')] for s in owned)
+    p = SH.plan_ship_transfer(sf, 1, ship, [2], move=True, dests={2: SaveFolder(I.folder_of(base, dst['id']))}, src_label=1)
+    assert not p.blocked, p.messages
+    rep = ops.apply(p)
+    assert all(v['ok'] for v in rep['verified'])
+    for r in (dst['id'], src['id']):
+        I.export_xbox(base, r, False)
+    got = {}
+    s = I.Source(str(tmp_path / 'wgs'))
+    try:
+        for slot in (1, 2):
+            for fi, raw, _m in s.raws(slot):
+                if fi % 2 == 0:                                   # the manual save
+                    j = jspan.loads(raw)
+                    got[slot] = sum(not x[k.s('Resource')][k.s('Filename')]
+                                    for x in j[k.s('BaseContext')][k.s('PlayerStateData')][k.s('ShipOwnership')])
+    finally:
+        s.close()
+    assert got == {1: free_before + 1, 2: free_before - 1}, got
+    assert acc.is_dir()
+
+
+def test_xbox_save_shared_for_steam_on_another_pc(folder, tmp_path, monkeypatch):
+    """Game Pass -> folder -> (other PC) import -> free Steam slot: no Steam folder needed on the Game Pass PC;
+    the folder never goes inside the wgs folder; the other account gets the save without the owner's bases."""
+    from olympian.core import imported as I
+    files = ops.load_slot(folder, 1)
+    if len(files) != 2:
+        pytest.skip('needs both files of slot 1')
+    _wgs_two_slots(tmp_path / 'wgs', files)
+    monkeypatch.setenv('OLYMPIAN_XBOX_ROOTS', str(tmp_path / 'wgs'))
+    base = tmp_path / 'appdata'
+    base.mkdir()
+    root = I.native_roots()[0]['root']
+    with pytest.raises(PermissionError):
+        I.share_for_steam(base, root, 1, root, 'en')
+    out = tmp_path / 'out'
+    out.mkdir()
+    r = I.share_for_steam(base, root, 1, str(out), 'en')
+    shared = Path(r['folder'])
+    assert (shared / 'README.txt').is_file() and sorted(r['files']) == ['mf_save.hg', 'mf_save2.hg', 'save.hg', 'save2.hg']
+    assert {f.raw for f in ops.load_slot(SaveFolder(shared), 1)} == {f.raw for f in files}
+    # the other PC: import that folder, then write it into a free Steam slot
+    steam = tmp_path / 'st'
+    shutil.copytree(folder.path, steam)
+    (tmp_path / 'other').mkdir()
+    rid = I.do_import(tmp_path / 'other', str(shared), 1, 'amigo', readonly=False)['id']
+    d = SaveFolder(I.folder_of(tmp_path / 'other', rid))
+    used = set(SaveFolder(steam).slots())
+    dst = next(n for n in range(1, 16) if n not in used)
+    p = ops.plan_to_steam(SaveFolder(steam), [d.file(n).load() for n in (1, 2)], dst, 'amigo', strip=True)
+    assert not p.blocked, p.messages
+    ops.apply(p)
+    assert {f.raw for f in ops.load_slot(SaveFolder(steam), dst)} == {ops.without_bases(f.raw)[0] for f in files}
+
+
+def test_folder_picker_reports_a_missing_window(monkeypatch):
+    """The "choose folder" window: a cancelled window gives None; a system without one says so (no crash)."""
+    import subprocess
+    from olympian.core import picker
+    monkeypatch.setattr(picker.os, 'name', 'posix')
+    monkeypatch.setattr(picker.sys, 'platform', 'linux')
+    monkeypatch.setattr(picker.shutil, 'which', lambda n: None)
+    with pytest.raises(OSError):
+        picker.pick('folder')
+    monkeypatch.setattr(picker.shutil, 'which', lambda n: '/usr/bin/zenity' if n == 'zenity' else None)
+    seen = []
+    def run(cmd, **kw):
+        seen.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0 if 'zip' in ' '.join(cmd) else 1, b'/home/x/amigo.zip\n' if 'zip' in ' '.join(cmd) else b'', b'')
+    monkeypatch.setattr(picker.subprocess, 'run', run)
+    assert picker.pick('folder') is None
+    assert picker.pick('zip') == '/home/x/amigo.zip' and '--directory' not in seen[-1]
+
+
+def test_autosort_offers_only_technology_worth_supercharging():
+    """Cloaking device, gravitino coil, survey device, analysis visor...: a supercharged cell does nothing for
+    them, so they are not offered as priorities; scanner, mining beam and weapons are."""
+    from olympian.core import autosort as A, techstats as T
+    g = T.Grid({(0, 0): 'SCAN1', (1, 0): 'LASER', (2, 0): 'STEALTH', (3, 0): 'GRAVITYGUN', (4, 0): 'UT_SURVEY',
+                (5, 0): 'SCANBINOC1', (6, 0): 'BOLT', (7, 0): 'TERRAINEDITOR'})
+    assert set(A.worth_supercharging(g)) == {'Weapon_Scan', 'Weapon_Laser', 'Weapon_Projectile'}
+    assert set(A.families(g)) >= {'Weapon_Stealth', 'Weapon_Gravity'}          # still placed by the auto-sort
+
+
+XBOX_OWNER = {'UID': '2535400000000001', 'LID': '2535400000000001', 'USN': 'AmigoXbox', 'PTK': 'XB'}
+
+
+def test_save_moved_to_another_account_takes_the_new_owner(folder, tmp_path, monkeypatch):
+    """Option 2 (user, 6 Dec): what the save keeps (freighter, corvettes) becomes the receiving account's, which also
+    goes first in the save's identities; the old owner stays on the discoveries. Read from the receiver's own saves;
+    a receiver without saves leaves it as it was (and the preview says so)."""
+    from olympian.core import imported as I
+    files = ops.load_slot(folder, 1)
+    if len(files) != 2:
+        pytest.skip('needs both files of slot 1')
+    raw, _nb, _ns = ops.without_bases(files[0].raw)
+    old = ops.owner_of(raw)
+    new, n = ops.to_owner(raw, XBOX_OWNER)
+    assert ops.owner_of(new) == XBOX_OWNER and n >= 1
+    assert new.count(old['UID'].encode()) < raw.count(old['UID'].encode())       # only the kept bases changed hands
+    assert ops.to_owner(new, XBOX_OWNER) == (new, 0) and ops.to_owner(raw, old) == (raw, 0)
+    # Steam -> an Xbox account whose own slot belongs to someone else: the new slot is theirs
+    other = [ops.to_owner(f.raw, XBOX_OWNER)[0] for f in files]
+    acc = _wgs_two_slots(tmp_path / 'wgs', [type('F', (), {'raw': r, 'meta': f.meta, 'file_index': f.file_index})() for r, f in zip(other, files)])
+    monkeypatch.setenv('OLYMPIAN_XBOX_ROOTS', str(tmp_path / 'wgs'))
+    base = tmp_path / 'appdata'
+    base.mkdir()
+    root = I.native_roots()[0]['root']
+    assert I.xbox_owner(root) == XBOX_OWNER
+    r = I.xbox_slot_op(base, root, 'from_steam', {'steam_folder': str(folder.path), 'src': 1, 'dst': 3}, False)
+    assert {ops.owner_of(f.raw)['UID'] for f in I.xbox_slot_files(root, 3)} == {XBOX_OWNER['UID']} and r['removed']['owner']
+    assert acc.is_dir()
+    # into a Steam folder with no save of its own: nothing to take the owner from
+    empty = tmp_path / 'st_empty'
+    empty.mkdir()
+    p = ops.plan_to_steam(SaveFolder(empty), files, 2, 'x', strip=True)
+    assert any(m['code'] == 'owner_unknown' for m in p.messages)

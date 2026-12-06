@@ -471,6 +471,116 @@ def learn(uid: str, idx, cls: str) -> dict:
 
 # shortcut: settlement.names and settlement.judgements were added to gamedata.json by a one-off extraction
 # (2/dec/2026); build_gamedata.py does not produce them yet, so add them there before the next full rebuild
+# ---- which building stands on each lot, and its name, as the game works them out --------------------------
+# Neither is stored. The game lays a settlement out from one of its cluster layouts (planetbuildingtable; three
+# normal, three for the autophage Builders) and gives every lot a seed from the settlement's seed; the name is
+# one of the variants of the building's type picked with that seed. Checked against the player's saves: the
+# seed of the lot the game offers equals the one worked out here, and six known names match.
+_A, _M, _M64 = 0x5A76F899, 0xFFFFFFFF, 0xFFFFFFFFFFFFFFFF
+
+
+def _step(s):                                    # the game's multiply-with-carry generator
+    x = (s[0] * _A + s[1]) & _M64
+    return x & _M, x >> 32
+
+
+def _seeded(seed: int):
+    lo, hi = seed & _M, seed >> 32
+    return (lo == 0) + lo, (((lo >> 16) | (lo << 16)) & _M) ^ hi ^ lo
+
+
+def _f32(v: float) -> float:
+    import struct
+    return struct.unpack('f', struct.pack('f', v))[0]
+
+
+def _mix(lo1: int, lo2: int) -> int:
+    x = (((lo2 << 32) | lo1) ^ (lo2 >> 1)) & _M64
+    x = (x * 0x64DD81482CBD31D7) & _M64
+    x = ((x ^ (x >> 33)) * 0xE36AA5C613612997) & _M64
+    return x ^ (x >> 33)
+
+
+def cluster(seed: int, layout: list) -> dict:
+    """{lot: (building type, building seed)} of a settlement laid out with `layout` ([type, probability, min, max]);
+    lot 0 is the hub, with the settlement's own seed; at most 41 lots."""
+    s = _step(_step(_step(_seeded(seed))))
+    out, slot = {0: ('Settlement_Hub', seed)}, 1
+    for cls, prob, mn, mx in layout:
+        if _f32(prob) < 1.0:
+            s = _step(s)
+            if _f32(s[0] * 2.3283064370807974e-10) > _f32(prob):
+                continue
+        s = _step(s)
+        for _ in range(mn + ((s[0] * (mx - mn + 1)) >> 32)):
+            if slot > 40:
+                break
+            s = _step(s)                         # the model variant
+            s1 = _step(s)
+            s = _step(s1)
+            out[slot] = (cls, _mix(s1[0], s[0]))
+            slot += 1
+    return out
+
+
+_NAME_FMT = {'Settlement_LandingZone': ('PAD', 'UP_PAD'), 'Settlement_Bar': ('BAR', 'UP_BAR'),
+             'Settlement_Tower': ('TOWER', 'UP_TWR'), 'Settlement_Market': ('MARKET', 'UP_MKT'),
+             'Settlement_Small': ('SMALL', 'UP_SML'), 'Settlement_SmallIndustrial': ('UNIT', 'UP_UNT'),
+             'Settlement_Medium': ('MEDIUM', 'UP_MED'), 'Settlement_Large': ('LARGE', 'UP_LRG'),
+             'Settlement_Double': ('DOUBLE', 'UP_DBL'), 'Settlement_Farm': ('FARM', 'UP_FRM'),
+             'Settlement_Factory': ('FACT', 'UP_FAC'), 'Settlement_Clump': ('CLUMP', 'CLUMP'),
+             'Settlement_Builders_RoboArm': ('RARM', 'RARM')}
+_NAME_FIXED = {'Settlement_Hub': 'HUB', 'Settlement_Monument': 'HUB', 'Settlement_Hub_Builders': 'HUB',
+               'Settlement_SheriffsOffice': 'SHERIFF', 'Settlement_FishPond': 'FISH_1'}
+
+
+def name_id(btype: str, bseed: int, upgraded: bool, builders: bool = False) -> str | None:
+    """The text id of a building's name: one of the n variants of its type, picked with the building's seed.
+    shortcut: "upgraded" names (UP_) taken from class A and S, which fits every known case but was not read in
+    the code; confirm with more lots."""
+    if btype in _NAME_FIXED:
+        fx = _NAME_FIXED[btype]
+        return ('UI_SETTLEMENT_BUI_NAME_' if builders and fx in ('HUB', 'SHERIFF') else 'UI_SETTLEMENT_POI_NAME_') + fx
+    if btype not in _NAME_FMT:
+        return None
+    base = 'UI_SETTLEMENT_POI_NAME_' + _NAME_FMT[btype][1 if upgraded else 0]
+    ids = {n[0] for v in ((gamedata.settlement() or {}).get('names') or {}).values() for n in v}
+    n = 0
+    while f'{base}_{n + 1}' in ids:
+        n += 1
+    return f'{base}_{(((_step(_seeded(bseed))[0]) * n) >> 32) + 1}' if n else None
+
+
+def _as_int(v) -> int:
+    return int(v, 16) if isinstance(v, str) else int(v or 0)
+
+
+def layout_lots(s: dict, k, taught: dict) -> dict:
+    """{lot: (type, building seed)} for the lots every still-possible layout agrees on. The layout is pinned by
+    the race, the lot the game offers next (its class and seed are saved) and the lots the player taught."""
+    lay = (gamedata.settlement() or {}).get('layouts') or {}
+    seed = _as_int(s.get(k.s('SeedValue')))
+    if not lay or not seed:
+        return {}
+    race = ((s.get(k.s('Race')) or {}).get(k.s('AlienRace')) or '') if isinstance(s.get(k.s('Race')), dict) else ''
+    want = 'SETTLEMENT_BUI#' if race == 'Builders' else 'SETTLEMENT#'
+    nxt, nseed = s.get(k.s('NextBuildingUpgradeIndex')), _as_int(s.get(k.s('NextBuildingUpgradeSeedValue')))
+    ncls = (s.get(k.s('NextBuildingUpgradeClass')) or {}).get(k.s('BuildingClass'))
+    found = []
+    for key, layout in lay.items():
+        if not key.startswith(want):
+            continue
+        c = cluster(seed, layout)
+        if isinstance(nxt, int) and nxt >= 0 and nseed and c.get(nxt) != (ncls, nseed):
+            continue
+        if any(c.get(int(i), (None,))[0] != t for i, t in taught.items()):
+            continue
+        found.append(c)
+    if not found:
+        return {}
+    return {i: v for i, v in found[0].items() if all(c.get(i) == v for c in found[1:])}
+
+
 def building_names(btype: str | None) -> list:
     """The game's names for a building type: [[text id, en, es, ru, upgraded 0/1], ...]. The game picks one of
     them in code, so the save does not say which one a lot has: the player tells Olympian."""
@@ -541,7 +651,18 @@ def lots(s: dict, k, uid: str) -> list[dict]:
     nxt = s.get(k.s('NextBuildingUpgradeIndex'))
     ncls = (s.get(k.s('NextBuildingUpgradeClass')) or {}).get(k.s('BuildingClass')) or 'None'
     all_lots = learn(uid, nxt, ncls)
-    known, names = all_lots.get(uid, {}), (all_lots.get('_names') or {}).get(uid, {})
+    known, names = dict(all_lots.get(uid, {})), dict((all_lots.get('_names') or {}).get(uid, {}))
+    builders = 'Builders' in json.dumps(s.get(k.s('Race')) or '')
+    worked = layout_lots(s, k, known)
+    for i, (btype, bseed) in worked.items():          # what the game works out fills what nobody taught
+        known.setdefault(str(i), btype)
+        if str(i) not in names and known[str(i)] == btype:
+            v = states[i] if i < len(states) else 0
+            st = lot_state(v)
+            if st['built'] or v & 0x02 or (i < len(stamps) and isinstance(stamps[i], int) and stamps[i] > 0):
+                nid = name_id(btype, bseed, st['cls'] in ('A', 'S'), builders)
+                if nid:
+                    names[str(i)] = nid
     out = []
     for i in range(48):
         v = states[i] if i < len(states) else 0

@@ -48,6 +48,20 @@ async function apiRaw(path, body) {
   if (!r.ok) throw new Error(j.error || 'generic');
   return j;
 }
+/* botón que abre la ventana del sistema para elegir una carpeta (o un .zip) y llena el campo */
+const browseBtn = (input, kind = 'folder') => `<button type="button" class="btn small" data-browse="${input}" data-kind="${kind}">${t(kind === 'zip' ? 'pick.zip' : 'pick.folder')}</button>`;
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-browse]');
+  if (!b) return;
+  e.preventDefault();
+  const inp = document.getElementById(b.dataset.browse), v = inp.value.trim();
+  b.disabled = true;
+  try {
+    const r = await api('/api/pick', { kind: b.dataset.kind, start: b.dataset.kind === 'zip' ? v.replace(/[\\/][^\\/]*\.zip$/i, '') : v });
+    if (r.unavailable) toast(rawT('pick.unavailable'), true);
+    else if (r.path) { inp.value = r.path; inp.dispatchEvent(new Event('input')); }
+  } catch (err) { toast(errText(err), true); } finally { b.disabled = false; }
+});
 function errText(e) { const k = 'err.' + String(e.message).split(':')[0]; return S.dict[k] ? t(k) : `${t('err.generic')}: ${esc(e.message)}`; }
 function toast(text, err = false) {
   const d = document.createElement('div'); d.className = 'toast' + (err ? ' err' : ''); d.innerHTML = text;
@@ -387,7 +401,7 @@ async function xboxSlotRun(root, body) {
   lockModal();
   let r; try { r = await api('/api/xbox/slot', { root, ...body }); } catch (e) { closeModal(); return toast(errText(e), true); }
   closeModal();
-  showModal(t('xbox.slot_done_title'), `<p>${r.deleted ? t('xbox.delete_done', { n: body.slot }) : t('xbox.slot_done', { n: r.written.length })}</p>${r.removed ? `<p>${t('msg.bases_removed', r.removed)}</p>` : ''}<p class="muted small">${t('xbox.slot_done_backup', { id: esc(r.backup) })}</p>`,
+  showModal(t('xbox.slot_done_title'), `<p>${r.deleted ? t('xbox.delete_done', { n: body.slot }) : t('xbox.slot_done', { n: r.written.length })}</p>${r.removed ? `<p>${t('msg.bases_removed', r.removed)}</p><p>${r.removed.owner ? t('msg.owner_changed', { name: esc(r.removed.owner.USN || r.removed.owner.UID) }) : t('msg.owner_unknown')}</p>` : ''}<p class="muted small">${t('xbox.slot_done_backup', { id: esc(r.backup) })}</p>`,
     [{ label: t('common.close'), primary: true, onClick: () => { closeModal(); showStart(); } }]);
 }
 
@@ -402,7 +416,7 @@ function toXboxDialog(src, name) {
     <p class="msg warn"><span>${t('toxbox.warn')}</span></p><p class="msg info"><span>${t('toxbox.no_bases')}</span></p><p class="muted small">${t('xbox.write_rules')}</p>
     <div class="row"><button class="btn primary" id="tx-write">${t('toxbox.ok')}</button></div>` : '';
   const away = src.imp ? '' : `<h3>${t('toxbox.away')}</h3><p class="help">${t('toxbox.away_help')}</p>
-    <label>${t('imp.export_dest')}<input id="tx-out" placeholder="E:\\Descargas"></label><p class="muted small">${t('imp.export_note')}</p>
+    <label>${t('imp.export_dest')}<span class="pathrow"><input id="tx-out" placeholder="E:\\Descargas">${browseBtn('tx-out')}</span></label><p class="muted small">${t('imp.export_note')}</p>
     <div class="row"><button class="btn" id="tx-share">${t('toxbox.share')}</button></div>`;
   showModal(t('toxbox.title'), `<p>${t('toxbox.ask', { name: esc(name) })}</p>${here}${away}`, [{ label: t('common.cancel'), onClick: closeModal }], true);
   if ($('#tx-write')) $('#tx-write').onclick = () => { const [root, n] = $('#tx-dst').value.split('|'); xboxSlotRun(root, { op: 'from_steam', ...src, src: src.slot, dst: +n }); };
@@ -418,11 +432,28 @@ function toXboxDialog(src, name) {
 function toSteamDialog(src) {
   const used = new Set((S.slots || []).filter(s => s.files).map(s => s.slot));
   const free = Array.from({ length: 15 }, (_, i) => i + 1).filter(n => !used.has(n));
-  if (!free.length) return toast(rawT('tosteam.none'), true);
-  showModal(t('tosteam.title'), `<p>${t('tosteam.ask')}</p>
-    <label>${t('tosteam.dest')} <select id="ts-dst">${free.map(n => `<option value="${n}">${t('common.slot')} ${n} · ${t('start.empty_slot')}</option>`).join('')}</select></label>`, [
-    { label: t('common.cancel'), onClick: closeModal },
-    { label: t('common.preview'), primary: true, onClick: () => previewAndApply('to_steam', { ...src, dest_slot: +$('#ts-dst').value }, showStart) }]);
+  const steamHere = used.size || ((S.state && S.state.roots) || []).length;     // a Game Pass-only PC has no Steam folder
+  const go = () => previewAndApply('to_steam', { ...src, dest_slot: +$('#ts-dst').value }, showStart);
+  if (src.kind !== 'xbox') {
+    if (!free.length) return toast(rawT('tosteam.none'), true);
+    return showModal(t('tosteam.title'), `<p>${t('tosteam.ask')}</p>
+      <label>${t('tosteam.dest')} <select id="ts-dst">${free.map(n => `<option value="${n}">${t('common.slot')} ${n} · ${t('start.empty_slot')}</option>`).join('')}</select></label>`, [
+      { label: t('common.cancel'), onClick: closeModal }, { label: t('common.preview'), primary: true, onClick: go }]);
+  }
+  const here = steamHere && free.length ? `<h3>${t('toxbox.here')}</h3><p>${t('tosteam.ask')}</p>
+    <label>${t('tosteam.dest')} <select id="ts-dst">${free.map(n => `<option value="${n}">${t('common.slot')} ${n} · ${t('start.empty_slot')}</option>`).join('')}</select></label>
+    <div class="row"><button class="btn primary" id="ts-write">${t('common.preview')}</button></div>` : '';
+  const away = `<h3>${t('toxbox.away')}</h3><p class="help">${t('tosteam.away_help')}</p>
+    <label>${t('imp.export_dest')}<span class="pathrow"><input id="ts-out" placeholder="E:\\Descargas">${browseBtn('ts-out')}</span></label><p class="muted small">${t('imp.export_note')}</p>
+    <div class="row"><button class="btn" id="ts-share">${t('tosteam.share')}</button></div>`;
+  showModal(t('tosteam.title2'), here + away, [{ label: t('common.cancel'), onClick: closeModal }], true);
+  if ($('#ts-write')) $('#ts-write').onclick = go;
+  $('#ts-share').onclick = async () => {
+    let r; try { r = await api('/api/xbox/share', { root: src.root, slot: src.slot, dest: $('#ts-out').value }); } catch (e) { return toast(errText(e), true); }
+    closeModal();
+    showModal(t('imp.exported'), `<p>${t('imp.exported_where', { folder: esc(r.folder) })}</p><p class="muted small">${esc(r.files.join(', '))}</p>
+      <p>${t('tosteam.shared_send')}</p>`, [{ label: t('common.close'), primary: true, onClick: closeModal }]);
+  };
 }
 
 /* ---- other players' saves: a separate space (import, view or edit, export back in the owner's format) ---- */
@@ -468,15 +499,32 @@ function importDialog() {
     <label>${t('imp.path')}<input id="imp-path" placeholder="E:\\Descargas\\partida_de_mi_amigo"></label>
     <div id="imp-found"></div>`, [
     { label: t('common.cancel'), onClick: closeModal },
-    { label: t('imp.scan'), primary: true, onClick: scanImport }], true);
-  $('#imp-path').focus();
+    { label: t('imp.scan'), primary: true, onClick: importStep }], true);
+  const go = $('#modal-actions .primary');
+  $('#imp-path').oninput = () => { go.textContent = t($('#imp-path').value.trim() ? 'imp.import_now' : 'imp.scan'); };
 }
-async function scanImport() {
+/* sin ruta: abre el explorador para elegir el .zip; con ruta: importa (si trae varias partidas, se elige cuál) */
+async function importStep() {
+  const inp = $('#imp-path'), go = $('#modal-actions .primary');
+  if (inp.value.trim()) return scanImport(true);
+  go.disabled = true;
+  try {
+    const r = await api('/api/pick', { kind: 'zip' });
+    if (r.unavailable) toast(rawT('pick.unavailable'), true);
+    else if (r.path) { inp.value = r.path; inp.oninput(); }
+  } catch (e) { toast(errText(e), true); } finally { go.disabled = false; }
+}
+async function scanImport(direct = false) {
   const path = $('#imp-path').value.trim(), box = $('#imp-found');
   if (!path) return;
   box.innerHTML = `<p class="muted">${t('common.working')}</p>`;
   let r;
   try { r = await api('/api/imported/scan', { path }); } catch (e) { box.innerHTML = `<p class="msg block"><span>${errText(e)}</span></p>`; return; }
+  if (direct && r.slots.length === 1) {               // one save in it: nothing to choose, import it now
+    try { await api('/api/imported/add', { path, slot: r.slots[0].slot, label: '', readonly: false }); }
+    catch (e) { box.innerHTML = `<p class="msg block"><span>${errText(e)}</span></p>`; return; }
+    closeModal(); toast(t('imp.done')); return showStart();
+  }
   const opts = r.slots.map((sl, n) => { const f = (sl.files || [])[0] || {};
     return `<label class="chk"><input type="radio" name="imp-slot" value="${sl.slot}" ${n ? '' : 'checked'}>
       ${t('common.slot')} ${sl.slot} · ${esc(f.name || t('common.unnamed'))} · ${fmtHours(f.playtime)}</label>`; }).join('');
@@ -556,7 +604,7 @@ function exportDialog(it) {
       <p class="muted small">${t(canX ? 'imp.xbox_help' : it.kind === 'xbox' ? 'imp.xbox_reimport' : 'imp.xbox_only')}</p>
     </div>
     <div id="exp-steam"><label>${t('imp.export_slot')}<input id="exp-slot" type="number" min="1" max="15" value="${it.kind === 'steam' ? it.slot : 1}"></label>
-    <label>${t('imp.export_dest')}<input id="exp-dest" placeholder="E:\\Descargas"></label>
+    <label>${t('imp.export_dest')}<span class="pathrow"><input id="exp-dest" placeholder="E:\\Descargas">${browseBtn('exp-dest')}</span></label>
     <p class="muted small">${t('imp.export_note')}</p></div>`, [
     { label: t('common.cancel'), onClick: closeModal },
     { label: t('imp.export'), primary: true, onClick: async () => {
@@ -663,7 +711,7 @@ function restoreTo(pointId) {
 }
 
 function folderForm() {
-  return `<label>${t('settings.folder')}<input id="s-folder" value="${esc(S.state.folder || (S.state.roots || [])[0] || '')}"></label>
+  return `<label>${t('settings.folder')}<span class="pathrow"><input id="s-folder" value="${esc(S.state.folder || (S.state.roots || [])[0] || '')}">${browseBtn('s-folder')}</span></label>
     <div class="row end"><button class="btn" id="s-folder-save">${t('settings.folder_save')}</button></div>`;
 }
 function bindFolderForm(after) {
@@ -1325,11 +1373,20 @@ async function fillSeedHistory() {
 /* copiar o mover una nave, con todo lo que lleva, a otras partidas */
 async function transferBox(box, ship) {
   const sel = box.querySelector('[data-xferdest]'), go = box.querySelector('[data-xfergo]');
-  let slots; try { slots = (await api('/api/slots', null, { quiet: true })).slots; } catch (e) { sel.innerHTML = `<option value="">${esc(errText(e))}</option>`; return; }
-  const dest = slots.filter(s => s.files && s.slot !== S.sess.slot);
+  const imp = S.sess.imported, nat = imp && imp.native;
+  let dest;
+  try {
+    if (nat) {                      // an own Xbox save: the other slots of the same Xbox account
+      const acc = ((await api('/api/xbox', null, { quiet: true })).accounts || []).find(a => a.root === (imp.xbox || {}).root);
+      dest = ((acc && acc.slots) || []).filter(d => d.slot !== imp.slot).map(d => ({ slot: d.slot, label: `Xbox · Slot ${d.slot} · ${(newest(d) || {}).name || ''}` }));
+    } else {
+      dest = (await api('/api/slots', null, { quiet: true })).slots.filter(s => s.files && s.slot !== S.sess.slot)
+        .map(s => ({ slot: s.slot, label: `Slot ${s.slot} · ${slotName(s)}` }));
+    }
+  } catch (e) { sel.innerHTML = `<option value="">${esc(errText(e))}</option>`; return; }
   if (!dest.length) { sel.innerHTML = `<option value="">${t('ship.transfer_none')}</option>`; sel.disabled = true; return; }
   sel.innerHTML = `<option value="">${t('ship.transfer_pick_dest')}</option>`
-    + dest.map(s => `<option value="${s.slot}">Slot ${s.slot} · ${esc(slotName(s))}</option>`).join('')
+    + dest.map(s => `<option value="${s.slot}">${esc(s.label)}</option>`).join('')
     + (dest.length > 1 ? `<option value="${dest.map(s => s.slot).join(',')}">${t('ship.transfer_all')}</option>` : '');
   sel.onchange = () => { go.disabled = !sel.value; };
   go.onclick = () => {
@@ -1478,20 +1535,40 @@ function itemKeys(id, rid) {
   return fold(`${(S.names || {})[r] || ''} ${(S.namesAlt || {})[r] || ''} ${r}`);
 }
 
-async function viewInventories() {
+/* los inventarios de la partida abierta (se vuelven a pedir solo si la sesión cambió); null + mensaje si falla */
+async function loadInv(onErr) {
   const key = `${S.sess.slot}:${S.sess.changes.length}:${S.sess.dirty}`;
   if (!S.inv || S.inv.key !== key) {
-    if (!S.inv) $('#main').innerHTML = `<h1>${t('inv.title')}</h1><p class="muted">${t('inv.loading')}</p>`;
     try { S.inv = { key, data: await api('/api/session/inventories', null, { quiet: true }) }; S.invSel = {}; }   // celdas nuevas: selección limpia
-    catch (e) { S.inv = null; $('#main').innerHTML = `<p class="msg block"><span>${esc(errText(e))}</span></p>`; return; }
-    if (S.view !== 'inventories') return;
+    catch (e) { S.inv = null; onErr(e); return null; }
   }
-  const d = S.inv.data, main = $('#main'), top = main.scrollTop;
   S.invOpen = S.invOpen || new Set(['suit', 'freighter']);
+  return S.inv.data;
+}
+async function viewInventories() {
+  if (!S.inv) $('#main').innerHTML = `<h1>${t('inv.title')}</h1><p class="muted">${t('inv.loading')}</p>`;
+  const d = await loadInv(e => { $('#main').innerHTML = `<p class="msg block"><span>${esc(errText(e))}</span></p>`; });
+  if (!d || S.view !== 'inventories') return;
+  const main = $('#main'), top = main.scrollTop;
   const fixed = d.containers.filter(c => ['suit', 'freighter', 'chest', 'corvette'].includes(c.kind)),
     shipsC = d.containers.filter(c => c.kind === 'ship'), vehC = d.containers.filter(c => c.kind === 'vehicle'),
     techC = d.containers.filter(c => TECH_KINDS.has(c.kind));
-  const box = c => {
+  const box = invBox;
+  const level = d.level ? t('inv.level', { level: rawT('inv.level.' + d.level) }) : t('inv.no_level');
+  main.innerHTML = `<h1>${t('inv.title')}</h1><p class="help">${t('inv.help')}</p>
+    <p class="muted small">${level}</p>
+    <div class="invsearch"><div class="invq"><input id="inv-q" type="search" autocomplete="off" placeholder="${esc(rawT('inv.search'))}" value="${esc(S.invQ || '')}">
+      <button class="btn small" id="inv-all"></button></div><div id="inv-found"></div></div>
+    <div class="invlist">${fixed.map(box).join('')}</div>
+    ${vehC.length ? `<h2>${t('inv.group_vehicles')}</h2><div class="invlist">${vehC.map(box).join('')}</div>` : ''}
+    ${shipsC.length ? `<h2>${t('inv.group_ships')}</h2><div class="invlist">${shipsC.map(box).join('')}</div>` : ''}
+    ${techC.length ? `<h2>${t('inv.group_tech')}</h2><p class="muted small">${t('inv.group_tech_help')}</p><div class="invlist">${techC.map(box).join('')}</div>` : ''}`;
+  main.scrollTop = top;
+  bindInventories();
+  applyInvSearch();
+}
+/* la ventana de un inventario (la misma en Inventarios y en la ficha del carguero) */
+function invBox(c) {
     const label = invLabel(c), used = c.items.length, chest = c.kind === 'chest', gatherable = ['chest', 'corvette', 'freighter', 'vehicle'].includes(c.kind);
     const tech = TECH_KINDS.has(c.kind);
     const emb = c.kind === 'ship' ? icon(c.ship_type || 'ship') : '';
@@ -1501,6 +1578,7 @@ async function viewInventories() {
         <span class="muted small">${t('inv.cells', { used, valid: c.valid.length })}</span></summary>
       ${c.blocked ? `<p class="msg warn"><span>${t('msg.' + c.blocked)}</span></p>` : `<p class="muted small">${t('inv.tech_hint')}</p>`}
       ${c.blocked ? '' : gridTools(c)}
+      ${c.blocked ? '' : `<div class="row end invbar">${selButtons(c)}</div>`}
       ${boxGrid(c)}</details>`;
     return `<details class="card invbox" data-inv="${c.id}" ${S.invOpen.has(c.id) ? 'open' : ''}>
       <summary><span class="ttl">${emb}<span>${esc(label)}</span>${chest ? `<button class="pencil" data-rename="${c.id}" title="${esc(rawT('inv.rename'))}" aria-label="${esc(rawT('inv.rename'))}">✎</button>` : ''}</span>
@@ -1511,22 +1589,9 @@ async function viewInventories() {
         ${gatherable ? `<button class="btn small" data-gather="${c.id}" title="${esc(rawT('inv.gather_hint'))}">${t('inv.gather')}</button>` : ''}
         <button class="btn small" data-sort="${c.id}" title="${esc(rawT('inv.sort_hint'))}" ${used ? '' : 'disabled'}>${t('inv.sort')}</button>
         <button class="btn small" data-movesel="${c.id}" title="${esc(rawT('inv.movesel_hint'))}" ${selCount(c.id) ? '' : 'disabled'}>${t('inv.movesel')}${selCount(c.id) ? ` (${selCount(c.id)})` : ''}</button>
+        ${selButtons(c)}
         ${['suit', 'freighter'].includes(c.kind) ? gridTools(c, true) : ''}</div>
       ${boxGrid(c)}</details>`;
-  };
-  const level = d.level ? t('inv.level', { level: rawT('inv.level.' + d.level) }) : t('inv.no_level');
-  main.innerHTML = `<h1>${t('inv.title')}</h1><p class="help">${t('inv.help')}</p>
-    <p class="muted small">${level}</p>
-    <div class="invsearch"><div class="invq"><input id="inv-q" type="search" autocomplete="off" placeholder="${esc(rawT('inv.search'))}" value="${esc(S.invQ || '')}">
-      <button class="btn small" id="inv-all"></button>
-      <button class="btn small danger" id="inv-delsel" title="${esc(rawT('inv.delsel_hint'))}"></button></div><div id="inv-found"></div></div>
-    <div class="invlist">${fixed.map(box).join('')}</div>
-    ${vehC.length ? `<h2>${t('inv.group_vehicles')}</h2><div class="invlist">${vehC.map(box).join('')}</div>` : ''}
-    ${shipsC.length ? `<h2>${t('inv.group_ships')}</h2><div class="invlist">${shipsC.map(box).join('')}</div>` : ''}
-    ${techC.length ? `<h2>${t('inv.group_tech')}</h2><p class="muted small">${t('inv.group_tech_help')}</p><div class="invlist">${techC.map(box).join('')}</div>` : ''}`;
-  main.scrollTop = top;
-  bindInventories();
-  applyInvSearch();
 }
 /* herramientas de cada cuadrícula (exotraje, carguero, multiherramientas): auto-ordenar la tecnología,
    reparar todo, recargar, habilitar celdas y ampliar al máximo; todo pasa por la vista previa */
@@ -1541,9 +1606,18 @@ function gridTools(c, inline = false) {
     tech ? b(`data-gsort="${c.id}"`, '⇅', rawT('inv.g_autosort'), c.items.length < 2) : '',
     tech ? b(`data-gop="repair_all" data-ginv="${c.id}"`, '🔧', dmg ? rawT('inv.g_repair') : rawT('inv.g_repair_none'), !dmg) : '',
     tech ? b(`data-gop="recharge" data-ginv="${c.id}"`, '⚡', rawT('inv.g_recharge'), false) : '',
+    c.kind === 'mttech' ? b(`data-mtcopy="${c.id}"`, '⧉', rawT('inv.g_mtcopy'), !(S.inv && S.inv.data.containers.some(o => o.kind === 'mttech' && o.id !== c.id && o.items.length))) : '',
     b(fr ? `data-frop="unlock"` : `data-ggrid="unlock" data-ginv="${c.id}"`, '🔓', closed ? rawT('inv.g_unlock', { n: closed }) : rawT('inv.g_unlock_none'), !closed),
     mx ? b(fr ? `data-frop="expand"` : `data-ggrid="expand" data-ginv="${c.id}"`, '⤢', full ? rawT('inv.g_expand_max') : rawT('inv.g_expand', { w: mx[0], h: mx[1] }), full) : ''];
   return inline ? out.join('') : `<div class="row end invbar gtools">${out.join('')}</div>`;
+}
+/* copiar la tecnología de otra multiherramienta: la tecnología base de cada una (láser centinela, lente rúnica…) no se mueve */
+function mtCopyDialog(dst) {
+  const mts = S.inv.data.containers.filter(o => o.kind === 'mttech' && o.id !== dst && o.items.length);
+  const label = o => esc(o.name || rawT('inv.mt', { n: o.mt + 1 }));
+  showModal(t('mtcopy.title'), `<p>${t('mtcopy.ask')}</p><label>${t('mtcopy.from')} <select id="mtc-src">${mts.map(o => `<option value="${o.id}">${label(o)}</option>`).join('')}</select></label>
+    <p class="muted small">${t('mtcopy.rules')}</p>`, [{ label: t('common.cancel'), onClick: closeModal },
+    { label: t('mtcopy.ok'), primary: true, onClick: () => { const src = $('#mtc-src').value; closeModal(); previewAndApply('inv', { op: 'mt_copy', src, dst }, reloadSession); } }]);
 }
 async function openGridSort(cid) {
   let r; try { r = await api('/api/session/autosort', { inv: cid, families: true }); } catch (e) { return toast(errText(e), true); }
@@ -1569,9 +1643,10 @@ async function runGridSort(cid, names) {
 }
 function boxGrid(c) {
   const valid = new Set(c.valid.map(v => v.join(','))), at = Object.fromEntries(c.items.map(it => [`${it[0]},${it[1]}`, it]));
-  const adj = adjFrames(c.items);
+  const adj = adjFrames(c.items), sc = new Set((c.sc || []).map(v => v.join(',')));   // supercharged cells, as in Ships
   let h = `<div class="igrid fluid" data-inv="${c.id}" style="grid-template-columns:repeat(${c.w},minmax(0,1fr))">`;
-  for (let y = 0; y < c.h; y++) for (let x = 0; x < c.w; x++) {
+  const rows = c.kind === 'chest' ? Math.max(0, ...c.valid.map(v => v[1] + 1), ...c.items.map(it => it[1] + 1)) : c.h;
+  for (let y = 0; y < rows; y++) for (let x = 0; x < c.w; x++) {
     const k = `${x},${y}`, it = at[k], f = adj[k];
     let inner = '', title = `${x + 1}·${y + 1}`, tipText = '', tipCls = '';
     if (it) {
@@ -1592,7 +1667,7 @@ function boxGrid(c) {
       if (cat) title += `\n${cat}`;
       title += tipText;
     }
-    h += `<span ${tipCls ? `data-tipcls="${esc(tipCls)}"` : ''} ${f ? `style="--adj:${f.c}"` : ''} class="c ${valid.has(k) ? '' : 'locked'} ${it ? 'has' : ''} ${it && it[8] ? 'dmg' : ''} ${it && S.invSel?.[c.id]?.has(k) ? 'sel' : ''} ${f ? 'adj ' + [...f.e].map(e => 'a' + e).join(' ') : ''}" data-cell="${k}" ${it ? `draggable="true" data-k="${esc(itemKeys(it[2], it[6]))}" data-id="${esc(it[2])}"` : ''} title="${esc(title)}">${inner}</span>`;
+    h += `<span ${tipCls ? `data-tipcls="${esc(tipCls)}"` : ''} ${f ? `style="--adj:${f.c}"` : ''} class="c ${sc.has(k) ? 'sc' : ''} ${valid.has(k) ? '' : 'locked'} ${it ? 'has' : ''} ${it && it[8] ? 'dmg' : ''} ${it && S.invSel?.[c.id]?.has(k) ? 'sel' : ''} ${f ? 'adj ' + [...f.e].map(e => 'a' + e).join(' ') : ''}" data-cell="${k}" ${it ? `draggable="true" data-k="${esc(itemKeys(it[2], it[6]))}" data-id="${esc(it[2])}"` : ''} title="${esc(title)}">${inner}</span>`;
   }
   return h + '</div>';
 }
@@ -1713,10 +1788,16 @@ function gatherDialog(cid) {
 /* selección (clic) y menú del objeto (clic derecho) */
 const selCount = cid => (S.invSel && S.invSel[cid] ? S.invSel[cid].size : 0);
 const selTotal = sel => Object.values(sel || {}).reduce((n, x) => n + x.size, 0);
+/* «Seleccionar todo» y «Borrar seleccionados» de cada ventana: solo actúan sobre su propio inventario */
+const selButtons = c => `<button class="btn small" data-selall="${c.id}" ${c.items.length ? '' : 'disabled'}></button>
+  <button class="btn small danger" data-delsel="${c.id}" title="${esc(rawT('inv.delsel_hint'))}"></button>`;
 function refreshSelUi(cid) {
   const b = document.querySelector(`[data-movesel="${cid}"]`), n = selCount(cid);
   if (b) { b.disabled = !n; b.textContent = t('inv.movesel') + (n ? ` (${n})` : ''); }
-  delSelButton($('#inv-delsel'), S.invSel);
+  delSelButton(document.querySelector(`[data-delsel="${cid}"]`), { [cid]: S.invSel[cid] || new Set() });
+  const a = document.querySelector(`[data-selall="${cid}"]`);
+  if (a) { const all = document.querySelectorAll(`.invbox .igrid[data-inv="${cid}"] .c.has`).length;
+    a.textContent = all && n >= all ? rawT('inv.selnone') : rawT('inv.selall'); }
 }
 function delSelButton(b, sel) {
   if (!b) return;
@@ -1727,12 +1808,14 @@ function delSelButton(b, sel) {
 function deleteSelected(sel) {
   const p = Object.fromEntries(Object.entries(sel || {}).filter(([, x]) => x.size).map(([cid, x]) => [cid, [...x].map(c => c.split(',').map(Number))]));
   if (!Object.keys(p).length) return;
-  previewAndApply('inv', { op: 'delete_many', sel: p }, () => { S.invSel = {}; S.shipSel = {}; return reloadSession(); });
+  previewAndApply('inv', { op: 'delete_many', sel: p }, () => {        // only what was deleted; other windows keep theirs
+    for (const k of Object.keys(p)) { if (S.invSel) delete S.invSel[k]; if (S.shipSel) delete S.shipSel[k]; }
+    return reloadSession(); });
 }
 function clearSelection() {
-  S.invSel = {}; delSelButton($('#inv-delsel'), S.invSel);
+  S.invSel = {};
   document.querySelectorAll('.invbox .c.sel').forEach(c => c.classList.remove('sel'));
-  document.querySelectorAll('[data-movesel]').forEach(b => refreshSelUi(b.dataset.movesel));
+  document.querySelectorAll('[data-delsel]').forEach(b => refreshSelUi(b.dataset.delsel));
 }
 function moveSelDialog(cid) {
   const src = S.inv.data.containers.find(x => x.id === cid), cells = [...(S.invSel[cid] || [])].map(k => k.split(',').map(Number));
@@ -1884,20 +1967,28 @@ function bindInventories() {
   document.querySelectorAll('[data-gsort]').forEach(b => b.onclick = e => { e.preventDefault(); openGridSort(b.dataset.gsort); });
   document.querySelectorAll('[data-gop]').forEach(b => b.onclick = e => { e.preventDefault(); previewAndApply('inv', { op: b.dataset.gop, inv: b.dataset.ginv }, reloadSession); });
   document.querySelectorAll('[data-ggrid]').forEach(b => b.onclick = e => { e.preventDefault(); previewAndApply('grid', { op: b.dataset.ggrid, inv: b.dataset.ginv }, reloadSession); });
+  document.querySelectorAll('[data-mtcopy]').forEach(b => b.onclick = e => { e.preventDefault(); mtCopyDialog(b.dataset.mtcopy); });
   document.querySelectorAll('.invbox [data-frop]').forEach(b => b.onclick = e => { e.preventDefault(); previewAndApply('fr', { op: b.dataset.frop }, reloadSession); });
   const q = $('#inv-q');
-  q.oninput = () => { S.invQ = q.value; applyInvSearch(); };
-  const allBtn = $('#inv-all');
-  const syncAll = () => { const boxes = [...document.querySelectorAll('.invbox')], open = boxes.length && boxes.every(b => b.open);
+  if (q) q.oninput = () => { S.invQ = q.value; applyInvSearch(); };
+  const allBtn = $('#inv-all');            // only in Inventarios (the freighter card shows two windows)
+  const syncAll = () => { if (!allBtn) return; const boxes = [...document.querySelectorAll('.invbox')], open = boxes.length && boxes.every(b => b.open);
     allBtn.textContent = open ? '⊟ ' + rawT('inv.collapse_all') : '⊞ ' + rawT('inv.expand_all'); allBtn.dataset.open = open ? '1' : ''; };
   document.querySelectorAll('.invbox').forEach(b => b.addEventListener('toggle', () => {
     if (b.open) S.invOpen.add(b.dataset.inv); else S.invOpen.delete(b.dataset.inv); syncAll(); }));
-  allBtn.onclick = () => { const open = !allBtn.dataset.open;
+  if (allBtn) allBtn.onclick = () => { const open = !allBtn.dataset.open;
     document.querySelectorAll('.invbox').forEach(b => { b.open = open; }); syncAll(); };
   syncAll();
-  const delBtn = $('#inv-delsel');
-  delSelButton(delBtn, S.invSel);
-  delBtn.onclick = () => deleteSelected(S.invSel);
+  document.querySelectorAll('[data-delsel]').forEach(b => {
+    refreshSelUi(b.dataset.delsel);
+    b.onclick = () => deleteSelected({ [b.dataset.delsel]: S.invSel[b.dataset.delsel] || new Set() });
+  });
+  document.querySelectorAll('[data-selall]').forEach(b => b.onclick = () => {
+    const cid = b.dataset.selall, cells = [...document.querySelectorAll(`.invbox .igrid[data-inv="${cid}"] .c.has`)];
+    const set = (S.invSel[cid] = S.invSel[cid] || new Set()), all = cells.every(c => set.has(c.dataset.cell));
+    cells.forEach(c => { if (all) set.delete(c.dataset.cell); else set.add(c.dataset.cell); c.classList.toggle('sel', !all); });
+    refreshSelUi(cid);
+  });
   document.querySelectorAll('[data-sort]').forEach(b => b.onclick = () => sortDialog(b.dataset.sort));
   document.querySelectorAll('[data-gather]').forEach(b => b.onclick = () => gatherDialog(b.dataset.gather));
   document.querySelectorAll('[data-movesel]').forEach(b => b.onclick = () => moveSelDialog(b.dataset.movesel));
@@ -2131,6 +2222,7 @@ async function viewFreighter() {
   const body = { card: frCard, squadron: frSquadron, archive: frArchive, frigates: frFrigates, staff: frStaff,
     refiners: frRefiners, extractor: frExtractor, expeditions: frExpeditions }[tab](d, tab);
   $('#main').innerHTML = `<h1>${t('fr.title')}</h1><p class="help">${t('fr.help')}</p><div class="frtabs">${tabs}</div><div id="frbody">${body}</div>`;
+  if (tab === 'card') frInvs();
   document.querySelectorAll('[data-frtab]').forEach(b => b.onclick = () => { S.frTab = b.dataset.frtab; viewFreighter(); });
   const rb = $('[data-frrenamebar]');
   if (rb) {
@@ -2160,20 +2252,26 @@ async function viewFreighter() {
     const el = document.querySelector(`.invbox[data-inv="${id}"]`); el && el.scrollIntoView({ block: 'start', behavior: 'smooth' });
   });
 }
+/* ficha del carguero, columna 2: su tecnología y su carga, las mismas ventanas (y funciones) que en Inventarios */
+async function frInvs() {
+  const box = $('#fr-invs');
+  const d = await loadInv(e => { if (box) box.innerHTML = `<p class="msg block"><span>${esc(errText(e))}</span></p>`; });
+  const el = $('#fr-invs');
+  if (!d || !el || S.view !== 'freighter') return;
+  const cs = ['freightertech', 'freighter'].map(id => d.containers.find(c => c.id === id)).filter(Boolean);
+  cs.forEach(c => S.invOpen.add(c.id));
+  el.innerHTML = `<div class="invlist one">${cs.map(invBox).join('')}</div>`;
+  bindInventories();
+}
 const frOp = (op, icon, tip, off) => `<button class="ibtn" data-frop="${op}" title="${esc(tip)}" aria-label="${esc(tip)}" ${off ? 'disabled' : ''}>${icon}</button>`;
 function frCard(d) {
-  const f = d.freighter, a = f.address || {}, c = f.inv.cargo || {}, te = f.inv.tech || {};
-  const closed = (c.w * c.h - c.open) + (te.w * te.h - te.open);
-  const full = c.w * c.h === 120 && te.w * te.h === 60 && !closed;
-  const inv = (id, x, label) => x ? `<a href="#" class="ovt link" data-frinv="${id}"><div class="ovimg">${frIco(id === 'freighter' ? 'freighter' : 'room_b')}</div>
-      <div class="ovtx"><span class="ovl">${label}</span><b class="ovv">${x.w} × ${x.h} ${frCls(x.cls)}</b>
-      <span class="ovs">${t('fr.cells', { open: x.open, total: x.w * x.h, used: x.used })}</span></div><span class="ovgo">›</span></a>` : '';
+  const f = d.freighter, a = f.address || {};
   // salas como cuadrícula de íconos; los almacenes van aparte (cada uno abre su contenedor en Inventarios)
   const rooms = Object.entries(f.rooms).filter(([r]) => r.startsWith('FRE_ROOM_') && !r.startsWith('FRE_ROOM_STORE'))
     .sort((x, y) => itemName(x[0]).localeCompare(itemName(y[0])))
     .map(([r, n]) => `<div class="frroom" title="${esc(itemName(r))}"><div class="frri">${itemIcon(r)}${n > 1 ? `<b class="qty">×${n}</b>` : ''}</div><span>${esc(itemName(r))}</span></div>`).join('');
   const stores = (f.storage || []).map(x => `<a href="#" class="frroom link" data-frinv="${x.cid}" title="${esc(rawT('fr.store_open'))}">
-      <div class="frri">${itemIcon('FRE_ROOM_STORE' + x.n)}</div><span>${esc(x.name || tt('term.storage_n', { n: x.n }))}</span>
+      <div class="frri">${itemIcon('CONTAINER' + x.n)}</div><span>${esc(x.name || tt('term.storage_n', { n: x.n }))}</span>
       ${x.w ? `<span class="muted small">${t('fr.store_used', { used: x.used, total: x.open })}</span>` : ''}</a>`).join('');
   const head = `<div class="card frhead"><div class="frhero">${frIco('freighter', 'frbig')}<div>
       <h2>${esc(f.name || t('fr.unnamed'))} ${frCls(f.cls)} <button class="pencil" data-frrename title="${esc(rawT('fr.rename'))}" aria-label="${esc(rawT('fr.rename'))}">✎</button></h2>
@@ -2182,18 +2280,15 @@ function frCard(d) {
       <p class="muted">${t('fr.kind.' + f.kind)} · ${t('fr.captain')}: ${frIco(FR_RACEICON[f.captain.race], 'frsi')} ${frRace(f.captain.race)}</p>
       <p class="muted small">${t('fr.where', { g: a.galaxy_name ? esc(a.galaxy_name) : a.galaxy != null ? a.galaxy + 1 : '—', x: a.x, y: a.y, z: a.z, s: a.system })}${f.dismissed ? ' · ' + t('fr.dismissed') : ''}</p>
       <p class="muted small">${t('fr.seed')}: <code>${esc(f.seed || '—')}</code></p></div></div></div>`;
-  const invs = `<div class="card"><h3>${t('fr.invs')}</h3><div class="ovrow incard">${inv('freightertech', f.inv.tech, t('fr.inv_tech'))}${inv('freighter', f.inv.cargo, t('fr.inv_cargo'))}</div>
-    <div class="row frops">${frOp('unlock', '🔓', rawT('fr.unlock', { n: closed }), !closed)}
-      ${frOp('expand', '⤢', rawT('fr.expand') + ' — ' + (full ? rawT('fr.expand_max') : f.cls === 'S' ? rawT('fr.expand_note') : rawT('fr.expand_needs_s')), full || f.cls !== 'S')}</div>
-    <p class="muted small">${t('fr.inv_hint')}</p></div>`;
   const st = f.stats, stRow = (k, v) => `<div class="frsb"><span>${t('fr.stat.' + k)}</span><b>${v}</b></div>`;
   const statCard = st ? `<div class="card"><h3>${t('fr.stats')}</h3><div class="frsheet">${stRow('hyper', fmt1(st.hyperdrive))}${stRow('warp', fmt1(st.warp))}
     ${stRow('storage', fmtN(st.storage))}${stRow('fleet', fmt1(st.fleet))}</div><p class="muted small">${t('fr.stats_hint')}</p></div>` : '';
   const storeCard = stores ? `<div class="card"><h3>${t('fr.stores', { n: f.storage.length })}</h3><div class="frrooms">${stores}</div>
     <p class="muted small">${t('fr.stores_hint')}</p></div>` : '';
-  // columna 1: el carguero, sus inventarios y almacenes; columna 2: las salas
-  return `<div class="frcols"><div>${head}${statCard}${invs}${storeCard}</div>
-    <div><div class="card"><h3>${t('fr.rooms', { n: f.base_parts })}</h3><div class="frrooms">${rooms || t('common.none')}</div></div></div></div>`;
+  // columna 1: el carguero, estadísticas, almacenes y salas; columna 2: su tecnología y su carga, como en Inventarios
+  return `<div class="frcols"><div>${head}${statCard}${storeCard}
+    <div class="card"><h3>${t('fr.rooms', { n: f.base_parts })}</h3><div class="frrooms">${rooms || t('common.none')}</div></div></div>
+    <div id="fr-invs"><p class="muted">${t('inv.loading')}</p></div></div>`;
 }
 /* ícono de cada nave según su modelo (los mismos del juego que usa Naves) */
 const frShip = (type, cls = 'frship') => type ? `<img class="${cls}" src="/shipicon/${type}" alt="" draggable="false" onerror="this.outerHTML=svgIcon('${type}')">` : '';
@@ -2415,8 +2510,8 @@ function readyPanel(list) {
     <p class="muted small">${t('ready.note')}</p></div>`;
 }
 /* el jugador dice qué edificio hay en un lote (cuando el juego aún no lo nombró): así se calcula cuándo termina */
-/* nombre de un lote: el del juego si el jugador lo eligió; si no, el tipo de edificio */
-const lotName = l => {        // a type with a single name in the game (fishing pond, town centre…) needs no teaching
+/* nombre de un lote: el que el juego le da (calculado con la semilla del asentamiento) o el que eligió el jugador; si no, el tipo */
+const lotName = l => {        // a type with a single name in the game (fishing pond…) needs no teaching
   const only = l.type && ((S.set && S.set.data.names) || {})[l.type], tl = { en: 1, es: 2, ru: 3 }[S.state && S.state.settings.term_lang] || 1;
   return l.name || (only && only.length === 1 ? only[0][tl] : l.type ? rawT('bld.' + l.type) : rawT('lot.unknown_type')); };
 function teachLot(uid, lot) {

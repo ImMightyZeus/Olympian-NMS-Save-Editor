@@ -204,8 +204,6 @@ details.mods li{display:flex;justify-content:space-between;gap:8px;padding:2px 0
 .igrid .c.hit{outline:2px solid var(--accent);outline-offset:-1px;background:#3a2d12}
 .igrid .c.dim{opacity:.3}
 .igrid .c.pending{outline:2px dashed var(--accent);outline-offset:1px}
-.invbox summary .pencil{background:none;border:1px solid transparent;color:var(--muted);cursor:pointer;font-size:.95rem;padding:0 5px;border-radius:6px;line-height:1.4}
-.invbox summary .pencil:hover{color:var(--accent);border-color:var(--line);background:var(--panel2)}
 .invbox .renamebar{display:flex;gap:6px;align-items:center;margin:8px 0 2px}
 .invbox .renamebar[hidden]{display:none}
 .invbox .renamebar input{flex:1;min-width:160px;padding:6px 9px;border-radius:7px;border:1px solid var(--line);background:var(--panel2);color:inherit;font:inherit}
@@ -400,8 +398,6 @@ label.chk input{width:auto;flex:none;margin:0}
 /* cabecera del panel de nave: nombre con lápiz y acciones como íconos */
 .shiphead{display:flex;align-items:center;gap:6px;margin-bottom:10px;flex-wrap:wrap}
 .shiphead .shipname{font-size:1.1em;margin-right:4px}
-.shiphead .pencil{background:none;border:1px solid transparent;color:var(--muted);cursor:pointer;font-size:.95rem;padding:0 5px;border-radius:6px;line-height:1.4}
-.shiphead .pencil:hover{color:var(--accent);border-color:var(--line);background:var(--panel2)}
 .ibtn{background:var(--panel2);border:1px solid var(--line);color:inherit;cursor:pointer;border-radius:8px;width:32px;height:30px;font-size:15px;line-height:1;display:inline-flex;align-items:center;justify-content:center}
 .ibtn:hover:not([disabled]){border-color:var(--accent)}
 .ibtn[disabled]{opacity:.35;cursor:default}
@@ -446,8 +442,9 @@ label.chk input{width:auto;flex:none;margin:0}
 .igrid .c.adj::after{content:'';position:absolute;inset:0;border:1px solid var(--adj);border-radius:5px;pointer-events:none;z-index:2}
 .igrid .c.adj.at::after{border-top-width:3px}.igrid .c.adj.ar::after{border-right-width:3px}
 .igrid .c.adj.ab::after{border-bottom-width:3px}.igrid .c.adj.al::after{border-left-width:3px}
+/* supercharged cell: a golden glow and an inner ring, distinct from the coloured adjacency frames around it */
+.igrid .c.sc::before{content:'';position:absolute;inset:4px;border:2px dashed rgba(255,190,70,.9);border-radius:4px;background:radial-gradient(circle,rgba(255,180,60,.30),transparent 75%);pointer-events:none;z-index:2}
 .igrid .c.adj.sc{box-shadow:none}
-.igrid .c.adj.sc::before{content:'';position:absolute;inset:2px;border:2px solid #ffb43c;border-radius:3px;box-shadow:0 0 6px rgba(255,180,60,.7);pointer-events:none;z-index:2}
 .about{border-top:1px solid var(--line,#2a3446);padding-top:10px;margin-top:6px}
 .about h3{margin:0 0 4px}.about p{margin:2px 0}
 
@@ -705,3 +702,11 @@ nav button.active{background:linear-gradient(90deg,rgba(242,163,58,.18),rgba(242
 /* class badge of an upgrade module (same colours as the tooltip) */
 .igrid .c .tcls{position:absolute;top:1px;left:3px;font-size:.6em;font-weight:800;line-height:1;color:var(--gt,#cfd6e4);text-shadow:0 0 3px #000,0 0 3px #000;pointer-events:none;z-index:3}
 .tcls.clsC{--gt:#5fd38a}.tcls.clsB{--gt:#5fb3ff}.tcls.clsA{--gt:#c08cff}.tcls.clsS{--gt:#f2c94c}.tcls.clsX{--gt:#ff5c8a}
+.pathrow{display:flex;gap:6px;align-items:center}
+.pathrow input{flex:1;min-width:0}
+.pathrow .btn{white-space:nowrap}
+/* el lápiz de renombrar: el mismo en todo el editor, sin fondo (texto, nunca emoji a color) */
+.pencil,.ibtn.pencil{background:none !important;border:1px solid transparent;color:var(--muted);cursor:pointer;font-size:.95rem;padding:0 5px;border-radius:6px;line-height:1.4;width:auto;height:auto;display:inline;font-variant-emoji:text;font-family:"Segoe UI Symbol","DejaVu Sans",sans-serif;box-shadow:none}
+.pencil:hover,.ibtn.pencil:hover{color:var(--accent);border-color:var(--line);background:var(--panel2) !important}
+.invlist.one{flex-direction:column;flex-wrap:nowrap}
+.invlist.one>.invbox{width:100%;max-width:none}

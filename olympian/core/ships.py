@@ -898,9 +898,11 @@ def _cc_used(psd: dict, k, ship: int) -> bool:
     return bool(d.get(k.s('DescriptorGroups')) or d.get(k.s('Colours')))
 
 
-def plan_ship_transfer(folder: SaveFolder, src_slot: int, ship: int, dest_slots: list[int], move: bool = False) -> Plan:
+def plan_ship_transfer(folder: SaveFolder, src_slot: int, ship: int, dest_slots: list[int], move: bool = False,
+                       dests: dict | None = None, src_label: int | None = None) -> Plan:
     """Copy one ship, with everything in its inventories, into a free ship slot of other saves; `move` also
-    removes it from the source afterwards. Byte-faithful: the ship's own bytes are written as they are."""
+    removes it from the source afterwards. Byte-faithful: the ship's own bytes are written as they are.
+    `dests` {shown slot: SaveFolder kept as slot 1} for saves in other folders (the player's own Xbox slots)."""
     plan = Plan('ship_move' if move else 'ship_transfer', folder.path)
     src_files = load_slot(folder, src_slot)
     _common_checks(plan, src_files, check_game=True)
@@ -920,7 +922,9 @@ def plan_ship_transfer(folder: SaveFolder, src_slot: int, ship: int, dest_slots:
     if _cc_used(sps, k0, ship):
         plan.messages.append(msg('block', 'ship_transfer_custom', **label))
         return plan
-    dest_slots = sorted({int(d) for d in dest_slots if 1 <= int(d) <= 15 and int(d) != src_slot})
+    src_label = src_slot if src_label is None else src_label
+    dest_slots = sorted({int(d) for d in dest_slots if 1 <= int(d) <= 15 and int(d) != src_label
+                         and (dests is None or int(d) in dests)})
     if not dest_slots:
         plan.messages.append(msg('block', 'ship_transfer_no_dest'))
         return plan
@@ -936,7 +940,7 @@ def plan_ship_transfer(folder: SaveFolder, src_slot: int, ship: int, dest_slots:
             legacy_val = src.raw[li[ship][0]:li[ship][1]]
     for d in dest_slots:
         try:
-            dfiles = load_slot(folder, d)
+            dfiles = load_slot(dests[d], 1) if dests is not None else load_slot(folder, d)
         except FileNotFoundError:
             plan.messages.append(msg('block', 'ship_transfer_empty_slot', slot=d))
             return plan
@@ -967,6 +971,8 @@ def plan_ship_transfer(folder: SaveFolder, src_slot: int, ship: int, dest_slots:
                     se.expected_legacy = exp
             fc = FileChange(f.file_index, f, se.result())
             fc.json = se.patched_json()
+            if dests is not None:
+                fc.folder = f.folder
             plan.changes.append(fc)
             plan.messages.append(msg('info', 'ship_transfer_what', slot=d, file=fname, to=free + 1, **label))
     plan.messages.append(msg('ok', 'ship_transfer_loot'))
@@ -976,6 +982,6 @@ def plan_ship_transfer(folder: SaveFolder, src_slot: int, ship: int, dest_slots:
             plan.messages.extend(rm.messages)
             return plan
         plan.changes.extend(rm.changes)
-        plan.messages.append(msg('danger', 'ship_move_remove', slot=src_slot, **label))
+        plan.messages.append(msg('danger', 'ship_move_remove', slot=src_label, **label))
     plan.summary = msg('info', 'chg_ship_move' if move else 'chg_ship_transfer', slots=', '.join(map(str, dest_slots)), **label)
     return plan

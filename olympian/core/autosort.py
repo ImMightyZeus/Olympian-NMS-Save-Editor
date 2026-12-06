@@ -28,6 +28,17 @@ def families(grid: T.Grid) -> dict[str, list]:
     return out
 
 
+SWITCH_ONLY = {'Weapon_Scan_Binoculars', 'Ship_Scan_ConflictFilter'}     # stats that only turn a feature on
+
+
+def worth_supercharging(grid: T.Grid) -> dict[str, list]:
+    """Families a supercharged cell actually improves. Left out: technology with no stat at all (cloaking device,
+    gravitino coil, terrain manipulator, survey device, combat scope, forcefield...) and technology whose stats
+    only switch a feature on (analysis visor, the freighter's economy scanner).
+    shortcut: SWITCH_ONLY is a hand-made list; extend it if another switch-only technology shows up."""
+    return {b: c for b, c in families(grid).items() if b not in SWITCH_ONLY and _stats_of(grid, b)}
+
+
 def _stats_of(grid: T.Grid, base: str) -> list[str]:
     seen = []
     for b, stats in grid._info.values():

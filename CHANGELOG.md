@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.11.0 — in progress (2026-12-05) — freighter, Xbox / Game Pass, journey like the game
+## 0.11.0 — 2026-12-06 — freighter, Xbox / Game Pass, journey and settlements like the game
 
 ### Freighter (new section)
 - **Card:** its inventories first (technology and cargo, with open cells and expand to the max), then name (rename),
@@ -19,9 +19,10 @@
 - **Stellar extractor:** what it holds in each slot (what it produces depends on the system).
 - **Expeditions:** each event as ✔ / ✖ / pending, with a note when it asked for your intervention.
 
-- **Card in two columns:** the freighter and its inventories on the left, the rooms as a grid of the game's icons on
-  the right. The storage rooms have their own box, with the name you gave each container (or "Storage 0…9") and a
-  link that opens it in Inventories.
+- **Card in two columns:** on the left the freighter, its stats, its storage rooms (shown as the game's storage
+  containers with their number, with the name you gave each one or "Storage 0…9", each opening its container in
+  Inventories) and the rooms of the freighter base; on the right its technology and cargo grids, the same windows,
+  with the same tools, as in Inventories.
 - **Frigates:** the specialty is shown as its icon; **rename** a frigate (empty = the game's name).
 - **Expeditions** in three columns; each frigate shows its specialty icon, number and class.
 - **Staff:** each specialist with the marker the game shows when they have a mission for you.
@@ -36,7 +37,16 @@
 ### Xbox / Game Pass
 - A save going to another account ("To Xbox…", or "To Steam…" from an imported save) loses every base except
   the freighter and the corvettes, and the original owner's settlements.
+- **The receiving account becomes the owner** of what the save keeps (freighter, corvettes; on your own transfers,
+  every base and settlement), read from that account's own saves on the PC; it also goes first in the save's
+  identities. Discoveries stay in the name of whoever made them. With no save of that account on the PC, nothing
+  changes and the preview says so. Not tested in game yet.
 - The slot switcher at the top also lists the other slots of the same Xbox account.
+- **Copy or move a ship between Game Pass saves** (other slots of the same Xbox account), as between Steam saves:
+  each slot is written back into the Game Pass folder (whole-folder backup first, read back).
+- **"To Steam…" on an Xbox save** also makes a folder for another PC (a Game Pass-only PC has no Steam folder):
+  on the Steam PC it is imported in Olympian and written with "To Steam…" from its card (bases of the original
+  owner removed, as for any save that changes account).
 - Open and edit the player's own Game Pass saves directly from Start (working copy, whole-folder backup before
   every write, read back, refused if the game saved that slot meanwhile; refreshed when the game saved).
 - Start asks which platform first when both are on the PC.
@@ -50,11 +60,21 @@
 - The check that the game is open also covers the Game Pass build.
 - **Steam → Xbox:** write a Steam slot (as saved on disk) into a free Xbox / Game Pass slot, creating the slot the
   way the Xbox save system does (new random folders, marked as created so the cloud uploads it). Whole-folder
-  backup first. Not tested in game yet.
+  backup first. Checked in game (a Steam save loaded on a friend's Game Pass account).
 - **Steam → Xbox on another PC:** the same button packs a Steam slot into a folder with the steps; on the PC with
   the Xbox / Game Pass game it is imported and written into a free slot with "To Xbox…" from its card.
 
 ### Inventories
+- **Select all** and **Delete selected** in every inventory window; each one acts only on its own window (the
+  general delete button at the top is gone).
+- Storage containers show their 50 cells, without the closed sixth row the game never opens.
+- The ✎ rename pencil looks the same everywhere (no background).
+- **Auto-sort only offers technology a supercharged cell improves**: no cloaking device, gravitino coil, terrain
+  manipulator, survey device, combat scope, forcefield, analysis visor, translators or other technology with no stat
+  to raise (they are still placed by the auto-sort).
+- **Copy the technology of one multi-tool into another.** Each tool keeps its own core technology (Mining Beam, the sentinel tools' Hijacked Laser, the Atlantid Runic Lens, damaged-slot parts); the rest replaces the same kind in the target.
+- Install lists only offer what each grid can hold: on ships, what that kind of ship takes (standard, sentinel interceptor, living), the same rule as copying modules; in the exosuit, freighter and multi-tool grids, their own technology and never the core technology the equipment comes with; never the parts the game puts on damaged slots.
+- Supercharged cells are marked in every technology grid (exosuit, freighter, multi-tools), not only in Ships, with a golden ring that stays visible next to the adjacency frames.
 - **Technology grids like the game's** in every inventory: a coloured frame around each group that gets the
   adjacency bonus, the class badge of each upgrade and the charge only on technology that is charged.
 - **Corvette storage** takes only building and customisation parts (dragging, both move buttons and adding).
@@ -87,8 +107,14 @@
   you hold shown (e.g. "Trade Lord"); details stay in the tooltip.
 
 ### Settlements
-- The advisor plan uses each building's full name from the game (the one you chose for the lot); a type with a
-  single name in the game (fishing pond, town centre…) gets it without teaching; ✎ next to a lot still unnamed.
+- **Each lot's building and its name, worked out like the game.** The save keeps neither: the game lays the
+  settlement out from its seed and one of its layouts, and picks each name from the building's own seed. Olympian
+  does the same, so lot tooltips, the advisor plan and "Ready to collect" show the game's full names and "type not
+  identified yet" goes away. The layout is pinned by the lot the game offers next and by any lot you taught; until
+  then (some autophage settlements) the lots the layouts disagree on stay as before. Checked against six names seen
+  in game; names of class A and S buildings ("upgraded" names) match every case seen so far but were not read in the
+  game's code.
+- The advisor plan uses each building's full name from the game; ✎ only next to a lot still unnamed.
 - **Pending decision:** the request with its options and what each one does (stats, possible traits, rewards), and
   which one helps the settlement's weak stats most. When the save keeps only the type of decision, every request of
   that type is listed.
@@ -104,6 +130,10 @@
   percentage.
 
 ### Other
+- **Import a save in two clicks:** "Find saves" opens the system's window to choose the .zip; the button becomes
+  "Import save" and imports it (a choice only when it holds several saves). Pasting a path still works.
+- **Choose folder…** next to the export fields, the folders for another PC and the save folder (the system's own
+  window: Windows, macOS; Linux with zenity or kdialog).
 - Russian: the project's standard texts (stance on mods, acknowledgements, AI disclosure) in README.ru and About.
 
 ## 0.10.0 — 2026-11-27 — exact values, auto-sort, imported saves, Russian, Linux/macOS
